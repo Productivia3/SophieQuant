@@ -290,11 +290,25 @@ test.describe('F02 revisar resultados', () => {
     await expect(alpha.locator('td').nth(3)).not.toHaveText('—')
     await expect(alpha.locator('td').nth(4)).not.toHaveText('—')
     await expect(alpha.locator('td').nth(1)).toHaveText('EURUSD')
+    // BUG-021: el primer clic ordena ascendente y el segundo descendente
+    // (guía de usuario / caso manual C5), también en columnas numéricas.
+    // Delta no tiene métricas: queda última en ambas direcciones.
     const beneficio = page.getByRole('button', { name: /ordenar por beneficio neto/i })
     await beneficio.click()
+    await expect.poll(nombres).toEqual(['Gamma', 'Alpha', 'Beta', 'Delta'])
+    await expect(page.getByRole('columnheader', { name: /beneficio neto/i }))
+      .toHaveAttribute('aria-sort', 'ascending')
+    await page.getByRole('button', { name: /ordenar por beneficio neto/i }).click()
     await expect.poll(nombres).toEqual(['Beta', 'Alpha', 'Gamma', 'Delta'])
+    await expect(page.getByRole('columnheader', { name: /beneficio neto/i }))
+      .toHaveAttribute('aria-sort', 'descending')
     await page.getByRole('button', { name: /ordenar por beneficio neto/i }).click()
     await expect.poll(nombres).toEqual(['Gamma', 'Alpha', 'Beta', 'Delta'])
+    // Cambiar de columna también empieza en ascendente.
+    await page.getByRole('button', { name: /ordenar por max dd/i }).click()
+    await expect.poll(nombres).toEqual(['Beta', 'Alpha', 'Gamma', 'Delta'])
+    await expect(page.getByRole('columnheader', { name: /max dd/i }))
+      .toHaveAttribute('aria-sort', 'ascending')
 
     await page.getByRole('button', { name: /calcular veredictos/i }).click()
     const progress = page.getByRole('progressbar', { name: /progreso del cálculo de veredictos/i })

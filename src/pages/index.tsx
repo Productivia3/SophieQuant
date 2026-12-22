@@ -522,8 +522,10 @@ export function S04Bank() {
       if (current?.key === key) {
         return { key, direction: current.direction === 'desc' ? 'asc' : 'desc' }
       }
-      const ascendingFirst = key === 'name' || key === 'symbol' || key === 'tf' || key === 'dd'
-      return { key, direction: ascendingFirst ? 'asc' : 'desc' }
+      // BUG-021: el primer clic siempre ordena ascendente y el segundo
+      // descendente, como promete la guía (caso manual C5), sin excepciones
+      // por tipo de columna.
+      return { key, direction: 'asc' }
     })
   }
 
@@ -1100,8 +1102,9 @@ export { S08Retester, S09Improver, S10Optimizer, S11Opt3D, S14Robustness, S16Pro
 export { S15OptProfile, S19PortfolioResults, S21DataManager, S23Settings, S24Analyzer } from './phase4'
 
 /* ───────────────────────── S25 · Paridad ────────────────────────────
-   Datos generados por replica-diff (parity.py + imgdiff.py). Se regeneran
-   con: python .claude/skills/replica-diff/parity.py replica/features.csv  */
+   Datos de replica/features.csv medidos con parity.py (+ layout de
+   imgdiff.py). El JSON se versiona y se regenera con:
+   python3 scripts/generar-paridad.py  */
 import parity from '../data/parity.json'
 
 const tone = (score: number): 'pass' | 'fail' | 'neutral' =>

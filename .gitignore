@@ -42,8 +42,11 @@ coverage/
 *.sqlite3
 *.qfn
 *.qfd
-data/
-datasets/
+# Ancladas a la raíz: sin la barra inicial, `data/` también capturaba
+# src/data/ y dejaba fuera src/data/parity.json, sin el que un clon
+# limpio no compila (pantalla S25 «Paridad»).
+/data/
+/datasets/
 
 # ── Secretos y configuracion local ────────────────────────────────────
 .env

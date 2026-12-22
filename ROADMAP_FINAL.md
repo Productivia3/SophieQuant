@@ -1,10 +1,10 @@
 # Hoja de ruta hacia SophieQuant 1.0
 
-**Versión del plan:** 1.0  
-**Fecha:** 2026-11-20  
-**Objetivo:** una aplicación local para Windows y Linux que permita buscar,
-editar, evaluar y exportar estrategias Forex a MT5, y recomendar las que
-presenten mejores evidencias de robustez.
+**Versión del plan:** 1.1
+**Fecha:** 2026-12-22
+**Objetivo:** una aplicación local para Windows que permita buscar, editar,
+evaluar y exportar estrategias Forex a MT5, y recomendar las que presenten
+mejores evidencias de robustez.
 
 Esta hoja de ruta define un punto de cierre verificable. No promete que el
 generador encuentre estrategias rentables en cada dataset ni que una estrategia
@@ -12,6 +12,38 @@ mantenga resultados futuros. Los filtros de creación son configurables por el
 usuario; las pruebas de robustez sirven para explicar y ordenar candidatas, no
 para bloquear la exportación de una estrategia que ya superó los filtros de
 creación.
+
+La versión 1.1 traza el orden de trabajo en hitos (H0–H8) sobre las fases
+0–7 de la versión 1.0 e incorpora las decisiones D2, D3 y D5 aprobadas por
+Jesús el 2026-12-22:
+
+- **D2:** los ticks bid/ask, las velas y el reporte de Strategy Tester de
+  referencia saldrán del MT5 de Jesús. La entrega aún está pendiente (ver
+  R0.6); aprobar el origen no equivale a tener los datos.
+- **D3:** de momento, solo Windows. Linux queda fuera del alcance actual y
+  se valorará después como posible salida posterior.
+- **D5:** catálogo de 11 patrones de velas e indicadores previstos, con un
+  máximo de 3 condiciones de entrada por estrategia.
+
+Las decisiones D1, D4, D6 y D7 no están aprobadas todavía y figuran como
+pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
+
+## Estado y seguimiento (2026-12-22)
+
+- Verificado el 2026-12-21 en entorno de compilación y tests: Rust **94/94**,
+  Playwright + accesibilidad **116/116** y contraste AA **18/18**.
+- El fallo del clon limpio (`src/data/parity.json` no versionado) y
+  BUG-021/BUG-022 están corregidos en la rama local
+  `fix/clon-limpio-bugs-021-022` (commits `66509a9` y `d839b4d`), en revisión
+  por Jesús y **sin push**. El CI añadido en esa rama aún no se ha ejecutado
+  en GitHub. Nada de eso forma parte de `main` todavía.
+- La Fase 0 sigue sin cerrar: R0.1–R0.5 parciales y R0.6 pendiente de la
+  entrega de datos y reporte de MT5 (D2).
+- Pendientes de evidencia nativa en Windows: retest C5–C7 en Tauri y cierre
+  de los bugs con arreglo sin retest (BUG-016/018/020).
+- El README aún no refleja estas cifras ni el alcance Windows/MT5; su
+  actualización es tarea de H0 y está sujeta a la decisión D4 sobre el
+  momento de retirar las menciones a MT4.
 
 ## Alcance acordado
 
@@ -21,41 +53,60 @@ creación.
   búsqueda. El motor debe funcionar genéricamente con todas las combinaciones
   admitidas; no se exige una búsqueda batch de todos los símbolos y métodos.
 - **Estrategias:** largos y cortos; indicadores y reglas visuales combinables;
-  parámetros editables y recalculables en local.
+  parámetros editables y recalculables en local. **Cada estrategia puede usar
+  como máximo 3 condiciones de entrada** (D5). Stop loss, take profit y
+  trailing stop no cuentan en ese máximo, porque no deciden la entrada:
+  protegen y cierran una operación ya abierta. La regla se aplica igual en
+  el generador, el editor y el exportador, y el número de condiciones de
+  entrada es visible en la ficha de la estrategia.
 - **Riesgo y órdenes:** lote fijo o riesgo porcentual seleccionable; una
   posición por defecto y límite configurable; SL/TP y trailing stop, con
   validación de tamaños y restricciones del símbolo.
 - **Indicadores iniciales:** SMA, EMA, RSI, ATR, MACD y CCI.
 - **Patrones iniciales:** doji, martillo, estrella fugaz, engulfing alcista y
   bajista, harami alcista y bajista, morning star, evening star, piercing line
-  y dark cloud cover. Se enumeran los 11 casos explícitamente para que no haya
-  ambigüedad sobre la opción de catálogo ampliado elegida.
+  y dark cloud cover. Son los 11 casos del catálogo actual (D5); ampliar el
+  catálogo podrá valorarse en versiones posteriores.
 - **Robustez:** WFE/OOS, Monte Carlo, SPP, perfil de optimización y controles de
   overfitting con estados, resultados y motivos visibles. Los filtros de
   creación siguen siendo decisión del usuario.
-- **MT5:** exportación MQL5 únicamente; MetaTrader 4 queda fuera del alcance.
-  Validación de Strategy Tester y Demo en hedging y netting, priorizando
-  hedging.
+- **MT5:** exportación MQL5 únicamente; MetaTrader 4 queda fuera del alcance
+  (el momento de retirarlo de UI y documentación es la decisión D4, aún
+  pendiente). Validación de Strategy Tester y Demo en hedging y netting,
+  priorizando hedging.
 - **Ejecución:** SophieQuant no se conecta a un broker ni opera en real. El EA
   exportado se prueba en MetaTrader Demo.
-- **Plataformas:** aplicación local instalable en Windows y Linux; Linux se
-  prueba en un equipo compartido de 8 GB RAM y 4 vCPU. MT5 se ejecuta en Linux
-  mediante Wine. No se requiere conexión a un servicio remoto de SophieQuant.
-- **Calibración:** GBPUSD H1, 2018–2026, con ticks exportados del mismo broker
-  que se usará en el Probador de Estrategias.
-- **Prueba demo:** mínimo de 8 semanas y 50 operaciones cerradas por estrategia.
-  Si no se alcanza la muestra, la validación queda inconclusa y se prolonga.
+- **Plataformas (D3):** aplicación local instalable en **Windows**. Linux
+  queda diferido fuera del alcance actual: no hay benchmark Linux, instalador
+  Linux ni MT5 bajo Wine como requisitos ni gates de la 1.0. El CI en Ubuntu
+  puede seguir usándose como entorno de compilación y tests, sin que eso lo
+  convierta en plataforma de producto. Se evitarán supuestos solo-Windows en
+  el motor cuando hacerlo salga barato, sin convertirlo en gate. No se
+  requiere conexión a un servicio remoto de SophieQuant.
+- **Calibración (D2):** GBPUSD H1, 2018–2026, con ticks bid/ask, velas y
+  reporte de Strategy Tester exportados del MT5 de Jesús, del mismo broker
+  que se usará en el Probador de Estrategias. Broker, símbolo exacto, periodo
+  disponible, zona horaria del servidor y estrategia de referencia del
+  reporte están por concretar en la entrega; el reporte se guardará
+  anonimizado, sin credenciales ni datos de cuenta sensibles.
+- **Prueba demo:** mínimo de 8 semanas y 50 operaciones cerradas por estrategia,
+  como en la versión 1.0. Si no se alcanza la muestra, la validación queda
+  inconclusa y se prolonga. La confirmación de este mínimo y una posible
+  Demo exploratoria temprana son la decisión D6, aún pendiente.
 
 ### Fuera del alcance de 1.0
 
+- Linux (diferido por D3; posible salida posterior, no prometida en la 1.0) y
+  macOS.
 - Ejecución real o conexión de órdenes de SophieQuant con brokers.
 - Búsqueda batch de todos los símbolos/timeframes disponibles o ejecución
   automática de todos los métodos en una sola búsqueda.
 - Acciones, futuros, proveedores de datos integrados y datos descargados por
   la aplicación.
-- MetaTrader 4, macOS, publicación en mercados de EAs y garantía de rentabilidad.
+- MetaTrader 4, publicación en mercados de EAs y garantía de rentabilidad.
 - Otros indicadores/patrones no incluidos en el catálogo inicial; podrán
   añadirse en versiones posteriores sin reabrir el cierre de 1.0.
+- Estrategias con más de 3 condiciones de entrada (D5).
 
 ## Reglas de aceptación
 
@@ -80,30 +131,144 @@ creación.
 6. La rentabilidad futura no es un criterio que el software pueda garantizar.
    Demo comprueba ejecución y comportamiento observado; no certifica resultados
    futuros.
+7. Ninguna estrategia supera las 3 condiciones de entrada (D5), en el
+   generador, en el editor ni en el exportador. SL/TP y trailing no cuentan
+   en ese máximo. Una regla que lo supere se rechaza con un error legible,
+   nunca se recorta en silencio.
+8. Los ticks de referencia se guardan tal como se exportaron, con hash. Se
+   validan y se reportan duplicados, desorden, huecos y spreads imposibles;
+   cualquier limpieza produce una copia derivada y reproducible con registro
+   de cambios, nunca altera el original (D2).
+
+## Hitos H0–H8: orden de trabajo
+
+Las fases 0–7 siguen definiendo el alcance y los IDs R*. Los hitos dicen en
+qué orden se trabaja. Regla de ordenación: primero lo que desbloquea y lo que
+de-riesga; dentro de cada fase, primero contratos y tests, después
+funcionalidad; ningún hito se cierra contando un bloqueado como aprobado.
+
+**Regla de siguiente tarea:** se trabaja en el hito abierto de menor número;
+dentro del hito, primero lo que desbloquea a otro carril; no se abre un hito
+nuevo con un bug S1/S2 sin retest del hito anterior.
+
+| Hito | Objetivo | Salida medible | Depende de / decisión |
+|---|---|---|---|
+| H0 | Integrar la rama de fixes y estrenar el CI | Rama integrada o PR con CI verde; README sin cifras contradictorias | Revisión de Jesús; D1 y D4 pendientes |
+| H1 | Retest nativo en Windows y deuda S2 | Cero casos manuales aplicables sin estado; ningún S2 «arreglado sin retest» | Equipo Windows y perfil QA |
+| H2 | Cerrar la línea base (Fase 0A) y avanzar R0.6 en paralelo (0B) | Gate 0A aprobado; entrega R0.6 concretada; ensayos MetaEditor y backup/restore registrados | D2 aprobada, entrega pendiente; D8 tras benchmark |
+| H3 | Motor long/short y modelo de órdenes (Fase 1) | Gate de Fase 1; contratos long/short verdes | R0.4 completo; D5 aprobada |
+| H4 | Ticks y paridad con MT5 (Fase 2), camino crítico | Gate de Fase 2: coincidencia trade a trade dentro de tolerancia | R0.6 entregado y R1.1–R1.3; D9 y D10 |
+| H5 | Lenguaje de reglas y búsqueda (Fase 3) | Gate de Fase 3; máximo 3 condiciones de entrada aplicado en todas partes | Fases 1 y 2; D5 aprobada |
+| H6 | Robustez sin falsos PASS (Fase 4) | Gate de Fase 4 | R2.5–R2.7 y Fase 3 para el cierre |
+| H7 | Exportación MT5 equivalente (Fase 5) | Gate de Fase 5: `.mq5` compila limpio y replica las reglas | Fases 1 y 3, R2.6–R2.7; D4 pendiente |
+| H8 | Demo y cierre 1.0 en Windows (Fases 6 y 7) | Gate de salida 1.0 | Fases 4 y 5; D6 y D7 pendientes |
+
+### Orden interno por hito
+
+- **H0:** revisión del parche por Jesús y comparación con su
+  `src/data/parity.json` local de Windows; decisión D1 de push/PR; primera
+  ejecución del CI; actualización del README (cifras 94/116 y alcance
+  Windows/MT5), con el alcance de esa limpieza sujeto a D4.
+- **H1:** repetir C5, C6 y C7 en Tauri/Windows con perfil QA (R0.3); retest
+  de BUG-016, BUG-018 y BUG-020; clasificar el resto de casos de
+  `PRUEBAS_MANUALES.md` como pasa/falla/bloqueado/no aplica.
+- **H2:** gate de Fase 0 partido en dos. **0A, línea base** (R0.1 matriz con
+  estado real; R0.2 entorno Windows reproducible y política de
+  backup/restore; R0.3 cerrado en H1; R0.4 inventario completo; R0.5
+  benchmark en Windows con 43.000 barras H1 y presupuesto de recursos
+  acordado, decisión D8). **0B, datos MT5** (R0.6, carril de Jesús según D2).
+  La Fase 1 puede empezar con 0A cerrado aunque R0.6 siga en curso.
+  Adelantos de de-riesgo en este hito: compilar el EA actual en MetaEditor y
+  anotar errores/warnings (ensayo de R5.4) y probar backup/restore de SQLite
+  en una instalación limpia (ensayo de R7.3). El ensayo de instalador Linux
+  de la propuesta anterior desaparece por D3.
+- **H3:** diseño mínimo de la representación común de regla (adelanto de
+  R3.1, sin UI todavía); R1.1 modelo BUY/SELL; R1.3 SL/TP simétricos y
+  prioridad; R1.2 ciclo de vida con costes visibles; R1.4 lote fijo/riesgo
+  porcentual; R1.5 trailing persistido; R1.6 hedging/netting.
+- **H4:** R2.1 importador de ticks con validación sin alterar el original;
+  R2.2 almacenamiento y roundtrip; R2.4 configuración MT5 persistida; R2.3
+  ejecución tick a tick; R2.5 comparador trade a trade; R2.7 fórmulas y
+  métricas; R2.6 calibración de tolerancias y aprobación por escrito (D9).
+  Sin la entrega R0.6 solo cabe preparar formato e importador contra un
+  fixture sintético pequeño; no se declara paridad hasta tener la muestra
+  real.
+- **H5:** R3.1 representación completa sobre el diseño de H3, con el máximo
+  de 3 condiciones de entrada como regla del modelo; R3.3 MACD y CCI con
+  fixtures (validar también SMA/EMA/RSI/ATR); R3.4 los 11 patrones con
+  fixtures y no-lookahead; R3.2 bloques AND/OR rechazando reglas que superen
+  el máximo; R3.5 conexión con SL/TP/trailing; R3.7 edición con recálculo e
+  invalidación; R3.6 matriz método × dirección × timeframe; R3.8
+  semilla/presupuesto/diagnóstico; R3.9 escalado en Windows contra el
+  presupuesto de R0.5. Indicadores y patrones pueden adelantarse en paralelo
+  a H4 si hay capacidad, porque sus fixtures no necesitan ticks; la
+  integración con búsqueda, no.
+- **H6:** R4.1 separación IS/OOS/holdout; R4.6 invalidación; R4.3 Monte
+  Carlo no tautológico; R4.2 fórmulas reproducibles sobre ticks; R4.4 gates
+  explicables; R4.5 ranking transparente que no bloquea la exportación.
+  R4.1 y R4.6 pueden avanzar durante H4/H5; la calibración final espera a
+  los ticks.
+- **H7:** R5.1 generador MQL5 desde la representación común, respetando el
+  máximo de 3 condiciones de entrada; R5.2 lotaje/riesgo/límites/SL/TP/
+  trailing; R5.6 hash, supuestos y checklist por export; R5.4 compilación
+  de cada fixture en MetaEditor y Tester con ticks reales; R5.5 hedging y
+  netting. R5.3, retirar MT4, se ejecuta en el momento que decida D4.
+- **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación
+  (mínimo vigente: 8 semanas y 50 cierres por estrategia, pendiente de
+  confirmación en D6); R7.1 instalador Windows; R7.3 backup/restore cerrado
+  (ensayado en H2); R7.4 artefactos versionados con hashes, en la forma que
+  decida D7; R7.5 cero S1/S2 abiertos y gates completos o excepción
+  firmada. R7.2 queda diferida por D3 y no bloquea el cierre.
+
+### Camino crítico y carriles paralelos
+
+```text
+H0 integrar rama/CI ── H1 retest Windows ── H2 línea base 0A ── H3 motor long/short ──┐
+                                                                                      ├─ H4 ticks/paridad MT5 ── H5 reglas ── H6 robustez ── H7 export MT5 ── H8 Demo + cierre Windows
+Carril de Jesús:  entrega R0.6 (ticks, velas y reporte MT5, D2) ──────────────────────┘        (observación Demo al final)
+```
+
+- **Camino crítico:** H0 → H1 → H2(0A) → H3 → H4 → H5 → H6/H7 → H8. Los dos
+  tramos que no se comprimen con más código son la entrega de datos R0.6 y
+  la observación en Demo.
+- **Carril plataforma/QA (paralelo):** CI, benchmark Windows, backup/restore,
+  documentación y matriz de aceptación.
+- **Carril MT5 (paralelo, de Jesús):** export de ticks y velas, reporte de
+  Tester, compilaciones en MetaEditor, zona horaria y sesiones del broker
+  (D10, a registrar junto a la entrega D2).
+- **Carril diseño (paralelo):** representación común de regla antes de H3,
+  holdout e invalidación (H6) e indicadores/patrones con fixtures (parte de
+  H5).
+
 
 ## Fases y tareas
 
 Tamaños relativos: **S** pequeña, **M** mediana, **L** grande, **XL** muy
 grande. No son fechas ni compromisos de duración; se revisarán tras inspeccionar
 el código al iniciar cada fase. No se empieza una fase mientras no se cumplan
-sus dependencias.
+sus dependencias, con la única precisión de la Fase 0: su gate se parte en
+0A (línea base) y 0B (R0.6), y la Fase 1 puede empezar con 0A cerrado y
+R0.6 en curso.
 
 ### Fase 0 — Congelar alcance y establecer una línea base
 
-**Dependencias:** ninguna.  
+**Dependencias:** ninguna.
 **Tamaño estimado:** M.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
 | R0.1 | Convertir `PRUEBAS_MANUALES.md`, la matriz de funcionalidades y esta hoja de ruta en una matriz única con ID, prioridad, estado, prueba y responsable. | Cada requisito de 1.0 tiene al menos un test automatizado o un caso manual; todo lo fuera de alcance está etiquetado y no bloquea la versión. |
-| R0.2 | Registrar el commit, versiones de Rust/Node/Tauri/MT5, SO, configuración del símbolo y copias aisladas de DB/datasets de QA. | Otra persona puede reconstruir el entorno de QA sin usar la base habitual ni credenciales del usuario. |
+| R0.2 | Registrar el commit, versiones de Rust/Node/Tauri/MT5, versión de Windows, configuración del símbolo y copias aisladas de DB/datasets de QA. | Otra persona puede reconstruir el entorno de QA en Windows sin usar la base habitual ni credenciales del usuario. |
 | R0.3 | Ejecutar la suite existente y los recorridos manuales aplicables en Windows; clasificar cada caso como pasa/falla/bloqueado/no aplica. | Cero estados ambiguos; cada fallo tiene pasos, evidencia y bug ID. No se cuenta ningún bloqueado como aprobado. |
 | R0.4 | Auditar los huecos actuales de motor, UI, exportación y persistencia contra el alcance acordado. | Inventario con archivo/módulo, cambio necesario, dependencias y tests; ningún requisito se declara terminado solo por aparecer en la UI. |
-| R0.5 | Medir el uso actual de CPU, RAM y tiempo para 43.000 barras H1 y búsquedas repetibles en Windows y en el Linux compartido. | Benchmark reproducible con dataset/configuración y hardware documentados; acordar presupuesto de recursos y tiempos antes de optimizar. |
-| R0.6 | Confirmar que se pueden obtener y reproducir los ticks bid/ask de GBPUSD H1 2018–2026 en el mismo MT5/broker, junto con el reporte del Strategy Tester. | Dataset, intervalo, especificación del símbolo y ajustes de tester están disponibles y tienen hash/identificador reproducible; si no, se detiene R2 y se elige otro conjunto de referencia. |
+| R0.5 | Medir el uso actual de CPU, RAM y tiempo para 43.000 barras H1 y búsquedas repetibles en Windows. | Benchmark reproducible con dataset/configuración y hardware documentados; acordar presupuesto de recursos y tiempos antes de optimizar (decisión D8). |
+| R0.6 | Recibir y reproducir los ticks bid/ask y las velas de GBPUSD H1 2018–2026 exportados del MT5 de Jesús (D2), junto con el reporte del Strategy Tester de la estrategia de referencia. | Dataset, intervalo, especificación del símbolo, zona horaria del servidor y ajustes de tester están disponibles, anonimizados y con hash/identificador reproducible; si no, se detiene R2 y se elige otro conjunto de referencia. |
 
-**Gate de fase:** alcance y línea base aprobados; no hay requisitos sin prueba
-asignada.
+**Gate 0A (línea base):** alcance y línea base aprobados sin R0.6; no hay
+requisitos sin prueba asignada. Habilita el inicio de la Fase 1.
+
+**Gate 0B (datos MT5):** R0.6 entregado y reproducible. Habilita la Fase 2;
+no bloquea la Fase 1.
 
 **Seguimiento inicial (2026-11-20):** matriz de aceptación en
 [`replica/acceptance-matrix.md`](replica/acceptance-matrix.md) y evidencia/
@@ -122,17 +287,29 @@ de recursos aproximadamente cada segundo. En el Banco, C4/C6 pasaron sus
 criterios; C5 falló por dirección inicial de orden (BUG-021) y C7 completó
 20/20 con resultados FAILED, aunque la ficha no cargó los veredictos previos
 (BUG-022).
-La línea
-base y los pendientes están en
+La línea base y los pendientes están en
 [`replica/phase0-baseline.md`](replica/phase0-baseline.md); la matriz refleja el
-avance. R0.5 aún requiere benchmark Linux y acordar el presupuesto con mediciones
-comparables. R0.6 sigue bloqueado hasta disponer del tick feed y el reporte de
-MT5 en ubicación de QA.
+avance. R0.5 aún requiere acordar el presupuesto con mediciones comparables en
+Windows (el benchmark Linux de la versión 1.0 queda diferido por D3). R0.6
+sigue pendiente de la entrega de ticks, velas y reporte de MT5 en ubicación
+de QA.
+
+**Actualización (2026-12-21/22):** suites verificadas en entorno de
+compilación y tests: Rust 94/94, Playwright + accesibilidad 116/116 y
+contraste AA 18/18. Clon limpio y BUG-021/BUG-022 corregidos en la rama local
+`fix/clon-limpio-bugs-021-022`, sin push y con el CI aún sin ejecutar en
+GitHub; falta el retest manual C5–C7 en Tauri/Windows. Decisiones D2, D3 y
+D5 aprobadas el 2026-12-22 (ver tabla de decisiones). La Fase 0 sigue sin
+cerrar.
 
 ### Fase 1 — Modelo de órdenes y motor long/short
 
-**Dependencias:** R0.4.  
+**Dependencias:** R0.4 y gate 0A. No depende de R0.6.
 **Tamaño estimado:** XL.
+
+Antes de esta fase se adelanta el diseño mínimo de la representación común
+de regla (R3.1): documento de diseño y tipos compartidos, sin UI todavía,
+incluido el máximo de 3 condiciones de entrada de D5 como regla del modelo.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
@@ -148,12 +325,12 @@ tamaño y modo de cuenta no tienen valores silenciosos por defecto.
 
 ### Fase 2 — Datos tick y fidelidad del backtest
 
-**Dependencias:** R0.6 y R1.1–R1.3.  
+**Dependencias:** R0.6 (gate 0B) y R1.1–R1.3.
 **Tamaño estimado:** XL.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
-| R2.1 | Diseñar/importar ticks bid/ask de MT5 con timestamp, orden, símbolo y metadatos de broker. | Importar un archivo de referencia reproduce cantidad, primer/último timestamp y precios; duplicados, orden inválido y huecos se reportan y no se ocultan. |
+| R2.1 | Diseñar/importar ticks bid/ask de MT5 con timestamp, orden, símbolo y metadatos de broker, guardando el export original con hash. | Importar un archivo de referencia reproduce cantidad, primer/último timestamp y precios; duplicados, orden inválido, huecos y spreads imposibles se reportan y no se ocultan; ninguna limpieza altera el original. |
 | R2.2 | Añadir validación y almacenamiento eficiente de ticks, sin reemplazar el flujo CSV/QFD de barras. | Roundtrip de importación/exportación preserva los datos; prueba del dataset de referencia no supera el presupuesto RAM acordado en R0.5. |
 | R2.3 | Implementar ejecución tick-a-tick en bid/ask con spreads variables, stops, gaps, slippage y swaps. | Un conjunto pequeño de escenarios manualmente calculados coincide con cada trade y su P&L; no se usa el cierre de barra como sustituto silencioso del tick. |
 | R2.4 | Replicar y guardar los ajustes relevantes de MT5: símbolo, divisa de cuenta, balance, apalancamiento, volumen, comisión, swap, spread y tipo de fill. | Una corrida se puede repetir desde la configuración persistida; faltantes o discrepancias de configuración detienen la comparación con mensaje explícito. |
@@ -167,27 +344,30 @@ tolerancia.
 
 ### Fase 3 — Lenguaje de reglas, métodos y búsqueda
 
-**Dependencias:** R1 y R2.  
+**Dependencias:** R1 y R2. Los fixtures de R3.3/R3.4 pueden adelantarse en
+paralelo a la Fase 2; la integración con búsqueda espera a ambas.
 **Tamaño estimado:** XL.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
-| R3.1 | Diseñar una representación de regla compartida por generador, editor, backtest y exportador. | Una regla serializada se carga, edita, recalcula y exporta sin traducirla a una lógica distinta; test de contrato cubre cada nodo soportado. |
-| R3.2 | Añadir bloques AND/OR con condiciones de entrada/salida y reglas de dirección. | UI crea, valida, guarda y vuelve a abrir reglas; condiciones incompletas se rechazan con error legible; tests cubren combinaciones anidadas permitidas. |
+| R3.1 | Diseñar una representación de regla compartida por generador, editor, backtest y exportador, con el máximo de 3 condiciones de entrada (D5) como regla del modelo. | Una regla serializada se carga, edita, recalcula y exporta sin traducirla a una lógica distinta; test de contrato cubre cada nodo soportado; una regla con más de 3 condiciones de entrada se rechaza en todas las vías. |
+| R3.2 | Añadir bloques AND/OR con condiciones de entrada/salida y reglas de dirección, sin superar el máximo de 3 condiciones de entrada. | UI crea, valida, guarda y vuelve a abrir reglas; condiciones incompletas o que superen el máximo se rechazan con error legible; tests cubren combinaciones anidadas permitidas; el número de condiciones de entrada es visible. |
 | R3.3 | Implementar SMA, EMA, RSI, ATR, MACD y CCI con contratos de valores, warm-up y señales. | Para cada indicador hay fixtures numéricos de referencia y pruebas de índices iniciales, NaN, datos insuficientes y uso long/short. |
 | R3.4 | Implementar el catálogo inicial de patrones de velas acordado. | Cada uno de los 11 casos enumerados en alcance tiene fixtures positivos y negativos, criterios explícitos de OHLC y pruebas de no-lookahead. |
-| R3.5 | Conectar entradas y salidas por señal con SL/TP/trailing y los parámetros que controla el usuario. | Toda combinación visible se puede ejecutar; combinación no soportada se deshabilita o explica, nunca se ignora en silencio. |
+| R3.5 | Conectar entradas y salidas por señal con SL/TP/trailing y los parámetros que controla el usuario. | Toda combinación visible se puede ejecutar; combinación no soportada se deshabilita o explica, nunca se ignora en silencio. SL/TP/trailing no cuentan en el máximo de condiciones de entrada. |
 | R3.6 | Mantener la selección del método por búsqueda, pero hacer común el motor para todos los símbolos/timeframes Forex admitidos. | Matriz automatizada método × dirección × timeframe valida que no hay ramas codificadas a un par específico; cambiar par no requiere editar código. |
-| R3.7 | Permitir edición individual de parámetros y creación de una copia de prueba recalculada. | El cambio persiste, muestra métricas nuevas y marca como obsoletas las métricas/veredictos anteriores. |
-| R3.8 | Añadir diagnóstico de diversidad, presupuesto, semilla, progreso, pausa/cancelación y razones de descarte. | Una búsqueda determinista se reproduce con la misma semilla; el total evaluado coincide con el presupuesto/lotes reportados; no se guardan estrategias que incumplen filtros de creación. |
-| R3.9 | Validar escalado en los límites acordados en R0.5, incluyendo el dataset de barras de referencia y el tick dataset. | No hay OOM ni bloqueo de UI; CPU/RAM/tiempo medidos y comparados con el presupuesto publicado. Si no alcanza, optimización queda como tarea antes de pasar. |
+| R3.7 | Permitir edición individual de parámetros y creación de una copia de prueba recalculada. | El cambio persiste, muestra métricas nuevas y marca como obsoletas las métricas/veredictos anteriores; la edición no puede superar el máximo de condiciones de entrada. |
+| R3.8 | Añadir diagnóstico de diversidad, presupuesto, semilla, progreso, pausa/cancelación y razones de descarte. | Una búsqueda determinista se reproduce con la misma semilla; el total evaluado coincide con el presupuesto/lotes reportados; no se guardan estrategias que incumplen filtros de creación ni el máximo de condiciones de entrada. |
+| R3.9 | Validar escalado en los límites acordados en R0.5, incluyendo el dataset de barras de referencia y el tick dataset, en Windows. | No hay OOM ni bloqueo de UI; CPU/RAM/tiempo medidos y comparados con el presupuesto publicado. Si no alcanza, optimización queda como tarea antes de pasar. |
 
 **Gate de fase:** todos los bloques, métodos, parámetros y métricas de búsqueda
-tienen un único significado entre edición, cálculo y exportación.
+tienen un único significado entre edición, cálculo y exportación, y ninguna
+estrategia supera las 3 condiciones de entrada.
 
 ### Fase 4 — Robustez, overfitting y selección informada
 
-**Dependencias:** R2.5–R2.7 y R3.  
+**Dependencias:** R2.5–R2.7 y R3 para el cierre. R4.1 y R4.6 pueden avanzar
+durante las Fases 2 y 3.
 **Tamaño estimado:** L.
 
 | ID | Tarea | Criterio medible de salida |
@@ -204,14 +384,14 @@ PASS; la recomendación no se confunde con garantía de rentabilidad.
 
 ### Fase 5 — MT5: exportación y ejecución equivalente
 
-**Dependencias:** R1, R2.6–R2.7 y R3.  
+**Dependencias:** R1, R2.6–R2.7 y R3.
 **Tamaño estimado:** XL.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
-| R5.1 | Generar MQL5 desde la representación común para todos los indicadores, patrones, long/short y salidas del alcance. | Test de contrato comprueba que cada nodo de regla tiene traducción; funciones no traducibles impiden exportar e identifican el nodo. |
+| R5.1 | Generar MQL5 desde la representación común para todos los indicadores, patrones, long/short y salidas del alcance, respetando el máximo de 3 condiciones de entrada. | Test de contrato comprueba que cada nodo de regla tiene traducción; funciones no traducibles impiden exportar e identifican el nodo. |
 | R5.2 | Implementar lotaje fijo/riesgo porcentual, límites de volumen, SL/TP, trailing y gestión de órdenes. | EA y motor producen la misma decisión para escenarios de referencia; se incluyen hedging y netting, priorizando hedging. |
-| R5.3 | Quitar MT4 del flujo de usuario y de los claims/documentación de 1.0. | No hay selección MT4 en UI ni instrucciones que prometan soporte MT4; la regresión confirma que exportar produce solo `.mq5`. |
+| R5.3 | Quitar MT4 del flujo de usuario y de los claims/documentación de 1.0, en el momento que decida D4. | No hay selección MT4 en UI ni instrucciones que prometan soporte MT4; la regresión confirma que exportar produce solo `.mq5`. |
 | R5.4 | Compilar cada fixture exportado con MetaEditor y ejecutar el EA en Strategy Tester con ticks reales. | Cero errores y warnings en el código generado; dirección/operaciones y comportamiento de órdenes comparados con los resultados de SophieQuant. Cualquier warning de herramienta/dependencia se documenta y justifica. |
 | R5.5 | Probar hedge y netting en MT5 Tester y Demo con el mismo conjunto de órdenes. | Casos de entrada, cierre, reversión, SL, TP, trailing, rechazo por volumen y reinicio del EA cumplen los resultados esperados en ambos modos. |
 | R5.6 | Incorporar una verificación del EA y una checklist de supuestos antes de exportar. | Cada export incluye hash de estrategia/configuración, versión del motor, símbolo, timeframe y advertencias; no afirma que el bot vaya a ser rentable. |
@@ -221,8 +401,9 @@ no hay diferencias críticas de dirección, tamaño ni gestión de órdenes.
 
 ### Fase 6 — Validación pre-puesta en Demo
 
-**Dependencias:** Fases 4 y 5.  
-**Tamaño estimado:** L de ingeniería + mínimo 8 semanas de observación.
+**Dependencias:** Fases 4 y 5.
+**Tamaño estimado:** L de ingeniería + mínimo 8 semanas de observación
+(mínimo vigente de la versión 1.0, pendiente de confirmación en D6).
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
@@ -235,66 +416,80 @@ no hay diferencias críticas de dirección, tamaño ni gestión de órdenes.
 **Gate de fase:** se puede marcar una estrategia como «validada en Demo» solo con
 8 semanas, 50 cierres, cero errores críticos y discrepancias dentro de tolerancia.
 Un resultado negativo es un resultado válido de QA, no un fallo del test.
+Una posible Demo exploratoria temprana, sin valor de gate, no está adoptada:
+es parte de la decisión D6, pendiente.
 
-### Fase 7 — Instaladores Windows/Linux y cierre 1.0
+### Fase 7 — Instalador Windows y cierre 1.0
 
-**Dependencias:** Fases 0–6.  
+**Dependencias:** Fases 0–6.
 **Tamaño estimado:** L.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
-| R7.1 | Crear builds instalables locales Windows y Linux; SophieQuant no depende de una API o servidor remoto propio. | Instalar, iniciar, importar un dataset, ejecutar una búsqueda y recuperar resultados en ambos sistemas sin entorno de desarrollo. |
-| R7.2 | Probar la app nativa Linux y MT5 bajo Wine en el hardware de 8 GB/4 vCPU. | Smoke test completo; no hay errores críticos de Wine/MT5; recursos y límites publicados según R0.5/R3.9. |
+| R7.1 | Crear build instalable local para Windows; SophieQuant no depende de una API o servidor remoto propio. | Instalar, iniciar, importar un dataset, ejecutar una búsqueda y recuperar resultados en Windows sin entorno de desarrollo. |
+| R7.2 | **Diferida por D3:** app nativa Linux y MT5 bajo Wine. No forma parte de la 1.0 ni bloquea su cierre; se reabriría solo con una decisión explícita de dar salida a Linux. | Sin criterio de salida en la 1.0. Si se reabre, se definirá entonces el equipo, la distribución y el smoke test. |
 | R7.3 | Verificar migración/backup/restore de SQLite y datasets. | Restaurar una copia en una instalación limpia reproduce banco, datos y resultados; migraciones preservan datos de la versión anterior. |
-| R7.4 | Publicar artefactos versionados en GitHub con hashes, requisitos, guía y limitaciones conocidas. | Releases Windows/Linux instalables; hash de descarga verificable; guía explica importar ticks, configurar MT5 y ejecutar Demo con seguridad. |
+| R7.4 | Preparar artefactos versionados para Windows con hashes, requisitos, guía y limitaciones conocidas, en la forma que decida D7 (herramienta personal o producto publicable). | Artefacto Windows instalable; hash verificable; guía explica importar ticks, configurar MT5 y ejecutar Demo con seguridad. |
 | R7.5 | Cerrar defectos y fijar soporte de 1.0. | Suite automatizada completa verde, cero bugs S1/S2 abiertos, checklist manual aplicable cerrada y matriz de funcionalidades de 1.0 completa o con excepción firmada. |
 
-**Gate de salida 1.0:** se cumplen las reglas de aceptación, los instaladores
-Windows/Linux pasan smoke tests, MT5 compile/test/demo tiene evidencia y las
+**Gate de salida 1.0:** se cumplen las reglas de aceptación, el instalador
+Windows pasa smoke tests, MT5 compile/test/demo tiene evidencia y las
 limitaciones quedan publicadas.
 
 ## Dependencias principales
 
 ```text
-Fase 0
+Fase 0A (línea base)
   └─ Fase 1 (órdenes long/short y costes)
-       └─ Fase 2 (ticks y paridad MT5)
-            ├─ Fase 3 (reglas y búsqueda)
-            └─ Fase 4 (robustez y overfitting) ← también necesita Fase 3
+Fase 0B (R0.6: ticks, velas y reporte MT5, D2)
+  └─ con Fase 1 → Fase 2 (ticks y paridad MT5)
+       ├─ Fase 3 (reglas y búsqueda, máx. 3 condiciones de entrada)
+       └─ Fase 4 (robustez y overfitting) ← también necesita Fase 3
 Fases 1 + 2.6/2.7 + 3
   └─ Fase 5 (EA MQL5)
 Fases 4 + 5
   └─ Fase 6 (Tester/Demo)
 Fases 0–6
-  └─ Fase 7 (release 1.0)
+  └─ Fase 7 (instalador Windows y cierre 1.0; R7.2 Linux diferida por D3)
 ```
 
 ## Criterios globales de cierre
 
-- `cargo test`, build frontend, suite Playwright/accesibilidad y builds Tauri
-  Windows/Linux pasan en el commit de release.
+- `cargo test`, build frontend, suite Playwright/accesibilidad y build Tauri
+  Windows pasan en el commit de release. El CI en Ubuntu es entorno de
+  compilación/tests, no una plataforma de producto (D3).
 - Cero bugs S1/S2 abiertos; todo bug restante tiene workaround, prioridad y
   decisión de incluir/excluir registrada.
 - Cada caso manual aplicable de `PRUEBAS_MANUALES.md` tiene evidencia y estado;
   ningún caso bloqueado se declara aprobado.
 - El motor no da falsos PASS en filtros, resultados OOS, Monte Carlo, SPP,
   perfiles, métricas o ejecución de órdenes.
+- Ninguna estrategia generada, editada o exportada supera las 3 condiciones
+  de entrada (D5).
 - La comparación con MT5 satisface los umbrales aprobados en calibración; los
   umbrales son reproducibles y versionados.
 - El EA solo se marca «validado en Demo» al completar su gate temporal y de
   muestra.
 - La matriz de funcionalidades identifica explícitamente lo implementado,
-  excluido o aplazado. «Versión final» significa alcance 1.0 cerrado, no paridad
-  ilimitada con otros productos ni rentabilidad garantizada.
+  excluido o aplazado, incluido Linux diferido. «Versión final» significa
+  alcance 1.0 cerrado, no paridad ilimitada con otros productos ni
+  rentabilidad garantizada.
 
-## Decisiones que se congelan en Fase 0
+## Decisiones
 
-1. Distribución Linux objetivo (distribución/versión y formato instalable).
-2. Presupuesto de CPU/RAM/tiempo en el equipo compartido y tamaño máximo
-   operativo de datasets tick.
-3. Métricas exactas del reporte MT5 a comparar y tolerancias numéricas tras la
-   primera calibración.
-4. Reglas de horario/timezone y sesiones del broker para el dataset de
-   referencia.
-5. Duración/configuración de Demo por estrategia y el mecanismo de evidencia
-   que no exponga identificadores ni credenciales de cuenta.
+| ID | Decisión | Estado | Bloquea |
+|---|---|---|---|
+| D1 | Subir la rama de fixes y abrir PR, o seguir en local | **Pendiente.** Jesús decidió el 2026-12-21 revisar en local antes de cualquier push | H0 |
+| D2 | Origen de ticks, velas y reporte MT5 de R0.6 | **Aprobada el 2026-12-22:** salen del MT5 de Jesús, que puede pasar el reporte. Entrega pendiente; broker, símbolo, periodo, zona horaria y estrategia de referencia por concretar; reporte anonimizado | H4 (gate 0B) |
+| D3 | Plataformas de la 1.0 | **Aprobada el 2026-12-22:** solo Windows de momento; Linux diferido fuera del alcance actual | Alcance, H2 y H8 |
+| D4 | Momento de retirar MT4 de documentación, UI y código | **Pendiente** | H0 (documentación) y H7/R5.3 (código) |
+| D5 | Catálogo de reglas y complejidad por estrategia | **Aprobada el 2026-12-22:** 11 patrones actuales e indicadores previstos; máximo 3 condiciones de entrada por estrategia, sin contar SL/TP/trailing | H3 (diseño de regla) y H5 |
+| D6 | Demo exploratoria temprana y confirmación del mínimo de 8 semanas/50 cierres | **Pendiente.** El mínimo de la versión 1.0 sigue vigente hasta que se decida | Antes de H8; la exploratoria, si se aprueba, al final de H7 |
+| D7 | Herramienta personal o producto publicable, con licencia y aviso legal si procede | **Pendiente** | H8/R7.4 |
+| D8 | Presupuesto de CPU/RAM/tiempo en Windows y tamaño máximo operativo de datasets tick | **Pendiente** de las mediciones del benchmark | Cierre de H2/R0.5 |
+| D9 | Tolerancias numéricas de paridad MT5 | **Pendiente** de la primera calibración trade a trade | H4/R2.6 |
+| D10 | Zona horaria del servidor y sesiones del broker para la muestra de referencia | **Pendiente** de registrar junto a la entrega D2 | H4 |
+
+Esta tabla sustituye a la lista de «decisiones que se congelan en Fase 0» de
+la versión 1.0. La antigua decisión sobre distribución Linux queda cerrada
+por D3: no hay Linux que distribuir en la 1.0.

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Badge } from './Badge'
 import { Button } from './Button'
 import { api, VERDICT_LABELS, type StrategyVerdicts } from '../lib/api'
@@ -40,11 +40,28 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
       setLoaded(true)
       if (compute) setMsg(`Veredictos calculados con el motor real (${new Date().toLocaleTimeString('es-ES')}).`)
     } catch (e) {
-      setMsg(`No se pudieron calcular: ${e instanceof Error ? e.message : String(e)}`)
+      setMsg(`${compute ? 'No se pudieron calcular' : 'No se pudieron cargar'} los veredictos: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
     }
   }
+
+  // BUG-022: al montar (y si cambian las estrategias) se cargan los
+  // veredictos ya guardados, sin recalcular. Solo en escritorio: en el
+  // navegador no hay veredictos reales que cargar y no se inventan.
+  const idsKey = strategyIds.join(',')
+  useEffect(() => {
+    if (!desktopAvailable || !idsKey) return
+    let alive = true
+    setBusy(true)
+    api.listVerdicts(idsKey.split(',').map(Number))
+      .then(res => { if (alive) { setRows(res); setLoaded(true) } })
+      .catch(e => {
+        if (alive) setMsg(`No se pudieron cargar los veredictos: ${e instanceof Error ? e.message : String(e)}`)
+      })
+      .finally(() => { if (alive) setBusy(false) })
+    return () => { alive = false }
+  }, [desktopAvailable, idsKey])
 
   return (
     <section className={`rounded-md border border-border bg-surface p-3 ${className ?? ''}`}>
@@ -61,7 +78,7 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
             className="ml-auto"
             onClick={() => void load(true)}
           >
-            {loaded ? 'Recalcular' : 'Calcular veredictos'}
+            {rows.length ? 'Recalcular' : 'Calcular veredictos'}
           </Button>
         )}
       </header>
@@ -73,7 +90,10 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
         </p>
       )}
 
-      {!loaded && !busy && (
+      {busy && !loaded && desktopAvailable && (
+        <p className="py-3 text-sm text-muted" role="status">Cargando veredictos guardados…</p>
+      )}
+      {!busy && rows.length === 0 && (loaded || !desktopAvailable) && (
         <p className="py-3 text-sm text-muted">
           Todavía no hay veredictos calculados para estas estrategias. {desktopAvailable
             ? 'Pulsa «Calcular veredictos» para correr las cuatro pruebas con el motor real.'

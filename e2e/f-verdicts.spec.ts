@@ -34,6 +34,65 @@ test.describe('Veredictos de robustez', () => {
     await expect(page.getByRole('status')).toContainText(/no calcula ni inventa resultados de robustez/i)
   })
 
+  test('V-H4 BUG-022 la ficha carga los veredictos ya calculados sin recalcular', async ({ page }) => {
+    // Escritorio simulado: la estrategia ya tiene veredicto guardado (como
+    // tras «Calcular veredictos» en el Banco). Abrir la ficha debe mostrarlo
+    // sin pulsar nada y sin llamar al cálculo del motor.
+    await page.addInitScript(() => {
+      const llamadas = { listar: 0, calcular: 0 }
+      ;(window as unknown as { __llamadasVeredictos: typeof llamadas }).__llamadasVeredictos = llamadas
+      const guardado = {
+        strategyId: 7, nombre: 'Guardada', overall: 'fail', calculadoEn: 1_700_000_000,
+        checks: {
+          walkForward: { estado: 'pass', detalle: 'WFE 100 % · 94 trades OOS', valor: 100 },
+          monteCarlo: { estado: 'pass', detalle: '6/6 pruebas superadas', valor: 6 },
+          spp: { estado: 'fail', detalle: 'impacto máximo 171,8 %', valor: 171.8 },
+          perfil: { estado: 'pass', detalle: '2/2 parámetros en meseta', valor: 2 },
+        },
+      }
+      Object.defineProperty(window, '__TAURI__', {
+        configurable: true,
+        value: {
+          core: {
+            invoke: async (command: string) => {
+              if (command === 'get_strategy') return {
+                id: 7, name: 'Guardada', symbol: 'USDJPY', timeframe: 'h1', robustScore: 40,
+                netProfit: 384, profitFactor: 1.8, winRate: 0.55, maxDD: 12, nTrades: 200, sharpe: 1.1,
+                equity: [100, 130], oosFrac: 0.4,
+              }
+              if (command === 'list_custom_analyses') return { rows: [] }
+              if (command === 'get_strategy_verdicts') { llamadas.listar += 1; return { rows: [guardado] } }
+              if (command === 'compute_strategy_verdicts') {
+                llamadas.calcular += 1
+                return { rows: [{ ...guardado, overall: 'pass',
+                  checks: { ...guardado.checks,
+                    spp: { estado: 'pass', detalle: 'recalculado sin dependencias frágiles', valor: 0 } } }] }
+              }
+              throw new Error(`Comando inesperado en prueba: ${command}`)
+            },
+          },
+        },
+      })
+    })
+    await page.goto('/#/strategy/7')
+
+    // El veredicto guardado se ve al abrir, sin estado vacío y sin calcular.
+    await expect(page.getByText('impacto máximo 171,8 %')).toBeVisible()
+    await expect(page.getByText(/todavía no hay veredictos calculados/i)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^recalcular$/i })).toBeVisible()
+    const llamadas = await page.evaluate(() =>
+      (window as unknown as { __llamadasVeredictos: { listar: number; calcular: number } }).__llamadasVeredictos)
+    expect(llamadas.listar).toBeGreaterThan(0)
+    expect(llamadas.calcular).toBe(0)
+
+    // Recalcular sigue funcionando y sustituye el resultado mostrado.
+    await page.getByRole('button', { name: /^recalcular$/i }).click()
+    await expect(page.getByText('recalculado sin dependencias frágiles')).toBeVisible()
+    const trasRecalcular = await page.evaluate(() =>
+      (window as unknown as { __llamadasVeredictos: { listar: number; calcular: number } }).__llamadasVeredictos)
+    expect(trasRecalcular.calcular).toBe(1)
+  })
+
   test('V-H3 el Laboratorio tiene la pestaña de veredictos', async ({ page }) => {
     await page.goto('/#/analyzer')
     await page.getByRole('tab', { name: /veredictos/i }).click()

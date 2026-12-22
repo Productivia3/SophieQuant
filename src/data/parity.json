@@ -1,0 +1,205 @@
+{
+  "paridad_global": 65.8,
+  "paridad_alcance": 68.8,
+  "must_haves": {
+    "hechos": 10,
+    "total": 20
+  },
+  "layout": {
+    "puntuacion": 17.8
+  },
+  "fecha": "21-12-2026",
+  "generado_por": "scripts/generar-paridad.py (parity.py sobre replica/features.csv)",
+  "funciones_contadas": 51,
+  "cadena_validacion": [
+    {
+      "paso": "Generar estrategias (genético)",
+      "estado": "real"
+    },
+    {
+      "paso": "Filtrar por cualquier métrica",
+      "estado": "real"
+    },
+    {
+      "paso": "Backtest con métricas completas",
+      "estado": "real"
+    },
+    {
+      "paso": "Retesteo en otro mercado",
+      "estado": "real"
+    },
+    {
+      "paso": "Refinador de estrategia",
+      "estado": "real"
+    },
+    {
+      "paso": "Optimizador simple y walk-forward",
+      "estado": "real"
+    },
+    {
+      "paso": "Matriz walk-forward",
+      "estado": "real"
+    },
+    {
+      "paso": "Monte Carlo (9 tests)",
+      "estado": "real"
+    },
+    {
+      "paso": "SPP (permutaciones de parámetros)",
+      "estado": "real"
+    },
+    {
+      "paso": "Perfil de optimización",
+      "estado": "real"
+    },
+    {
+      "paso": "Cartera y correlación",
+      "estado": "real"
+    },
+    {
+      "paso": "Laboratorio de análisis",
+      "estado": "real"
+    },
+    {
+      "paso": "Exportar a MQL4/MQL5",
+      "estado": "real"
+    },
+    {
+      "paso": "Editar estrategia sin código (guardado real)",
+      "estado": "real"
+    }
+  ],
+  "areas": [
+    {
+      "area": "licensing",
+      "score": 0.0
+    },
+    {
+      "area": "blocks",
+      "score": 30.0
+    },
+    {
+      "area": "workflows",
+      "score": 37.5
+    },
+    {
+      "area": "export",
+      "score": 42.9
+    },
+    {
+      "area": "data",
+      "score": 50.0
+    },
+    {
+      "area": "builder",
+      "score": 50.0
+    },
+    {
+      "area": "databank",
+      "score": 50.0
+    },
+    {
+      "area": "platform",
+      "score": 50.0
+    },
+    {
+      "area": "backtester",
+      "score": 76.9
+    },
+    {
+      "area": "portfolio",
+      "score": 80.0
+    },
+    {
+      "area": "analyzer",
+      "score": 87.5
+    },
+    {
+      "area": "optimizer",
+      "score": 90.0
+    },
+    {
+      "area": "filtering",
+      "score": 100.0
+    },
+    {
+      "area": "market/retest",
+      "score": 100.0
+    },
+    {
+      "area": "improver",
+      "score": 100.0
+    },
+    {
+      "area": "robustness",
+      "score": 100.0
+    },
+    {
+      "area": "editor",
+      "score": 100.0
+    },
+    {
+      "area": "chart",
+      "score": 100.0
+    }
+  ],
+  "pendientes_must": [
+    {
+      "feature": "Backtest multi-simbolo y multi-timeframe (charts de entrada concurrentes)",
+      "clone": "partial",
+      "notes": "el retesteo prueba la MISMA regla en varios mercados a la vez (multi-mercado: una columna por mercado, veredicto por mercado y resumen 'sobrevive en X de Y'); el backtest principal sigue siendo de un simbolo y no hay charts de entrada concurrentes"
+    },
+    {
+      "feature": "Motor de backtesting con precision de tick",
+      "clone": "partial",
+      "notes": "motor real sobre barras (m1) con spread, comision y sin lookahead (21 tests); no hay tick"
+    },
+    {
+      "feature": "4 tipos de entradas y 6 tipos de salidas",
+      "clone": "partial",
+      "notes": "3 plantillas con entrada y salida long-only; no hay la combinatoria 4x6 ni salidas escalonadas"
+    },
+    {
+      "feature": "Todos los indicadores estandar (RSI / MACD / CCI / ATR / .)",
+      "clone": "partial",
+      "notes": "RSI, SMA, EMA, ATR, highest y lowest reales (engine::indicators); faltan MACD, CCI y patrones de velas"
+    },
+    {
+      "feature": "Generacion aleatoria clasica + evolucion",
+      "clone": "partial",
+      "notes": "evolucion real (mutacion + seleccion sobre poblacion); falta el modo aleatorio clasico por separado"
+    },
+    {
+      "feature": "Plantillas de estrategia con placeholders aleatorios",
+      "clone": "partial",
+      "notes": "3 plantillas con 3 parametros aleatorios (MaCross, RsiReversion, AtrBreakout); faltan plantillas por bloques"
+    },
+    {
+      "feature": "Importar/exportar datasets (CSV / tick / m1 / EOD)",
+      "clone": "partial",
+      "notes": "import CSV real (engine::datastore::import_csv) con selector nativo, export CSV/QFD real y DIAGNOSTICO de calidad (huecos, volumen cero, precios incoherentes, timestamps repetidos); sin tick ni EOD nativos"
+    },
+    {
+      "feature": "Bank of Strategies con persistencia de millones de backtests",
+      "clone": "partial",
+      "notes": "persistencia real en SQLite (strategies, backtest_runs, exports); escala de decenas de miles, no millones"
+    },
+    {
+      "feature": "Works on Windows/Mac/Linux",
+      "clone": "partial",
+      "notes": "app Tauri multiplataforma (codigo y config); binarios compilados y probados solo en Windows"
+    },
+    {
+      "feature": "Custom Projects: workflow multi-paso encadenado",
+      "clone": "partial",
+      "notes": "motor real run_project que encadena pasos (generar, Monte Carlo, guardar) y UI con reordenar y borrar; falta el canvas con drag&drop"
+    }
+  ],
+  "fuera_de_alcance": [
+    "Editor visual AlgoWizard (bloques drag&drop)",
+    "Creditos IA / chat Q",
+    "Market & Volume Profile",
+    "SQ for Business / MQL Market publicacion",
+    "Paquete educacion (e-book + curso + estrategias)"
+  ]
+}

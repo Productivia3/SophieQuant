@@ -240,7 +240,7 @@ Steps
 Expected: el primer clic ordena ascendente y el segundo descendente.
 Actual: el primer clic ordena descendente (mayor beneficio primero), el segundo ascendente y el tercero descendente.
 Evidence: árbol de accesibilidad de Tauri; primera fila $384,486 tras el primer clic y $368,547 tras el segundo. `src/pages/index.tsx` inicializa en ascendente solo nombre/símbolo/TF/DD y en descendente las demás columnas numéricas.
-Status: **open** — reproducido; no corregido en esta pasada de línea base.
+Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `ordenarPor` en `src/pages/index.tsx` ya no da dirección descendente inicial a las columnas numéricas: el primer clic siempre ordena ascendente y el segundo descendente, también al cambiar de columna. Regresión en `e2e/f-core.spec.ts` F02-H2 (fallaba antes del arreglo: primer clic en Beneficio neto dejaba Beta/Alpha/Gamma; ahora Gamma/Alpha/Beta, con `aria-sort` correcto y filas sin métricas al final en ambas direcciones). Pendiente repetir el caso manual C5 en Tauri/Windows.
 
 ### BUG-022: la ficha no carga los veredictos ya calculados desde el Banco
 
@@ -255,7 +255,7 @@ Steps
 Expected: la ficha carga el veredicto ya guardado y sus pruebas/detalles.
 Actual: la ficha dice «Todavía no hay veredictos calculados para estas estrategias» y ofrece calcularlos. Al pulsar calcular, muestra el resultado de esa estrategia.
 Evidence: tabla del Banco con estados `FAILED`; detalle vacío hasta recalcular. `src/components/VerdictCard.tsx` solo consulta `listVerdicts` cuando `load(false)` se invoca, pero el montaje no lo llama.
-Status: **open** — reproducido; la ficha se actualiza al recalcular manualmente.
+Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `VerdictCard` carga al montar los veredictos guardados con `listVerdicts` (solo en escritorio; en el navegador no se inventan veredictos), sin recalcular, y muestra «Cargando veredictos guardados…» en vez de afirmar que no hay ninguno. El botón pasa a «Recalcular» solo si hay resultados. Regresión en `e2e/f-verdicts.spec.ts` V-H4 con escritorio simulado (fallaba antes: el detalle guardado no aparecía; ahora se ve al abrir, `compute_strategy_verdicts` no se llama hasta pulsar «Recalcular»). Pendiente repetir C6–C7 en Tauri/Windows con el perfil QA.
 
 ### Límite manual restante
 

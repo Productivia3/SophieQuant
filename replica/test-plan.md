@@ -137,7 +137,7 @@ Leyenda: e2e = Playwright sobre la UI web · Rust = unit/integration test del mo
 - BUG-003 (test) selector ambiguo → **fixed in test**
 - BUG-004 (S3) tablas sin contenedor de scroll en móvil → **fixed**
 - BUG-005 (S3) sidebar no colapsa en móvil → **fixed** (drawer móvil, tests X-BUG005-1/2)
-- BUG-021 y BUG-022 son S3 abiertos; los detalles están en `replica/bugs.md`. No hay S1/S2 abiertos.
+- BUG-021 y BUG-022 (S3) → **fixed** el 2026-12-21 en la rama `fix/clon-limpio-bugs-021-022`, con regresiones Playwright F02-H2 y V-H4; falta repetir C5–C7 en Tauri/Windows. Detalles en `replica/bugs.md`. No hay S1/S2 abiertos.
 
 ## Límite de verificación nativa
 
