@@ -77,6 +77,51 @@ export interface BacktestRunRec {
   status: 'running' | 'done' | 'error' | 'cancelled'
 }
 
+/** Resumen comparable de una corrida (barras o ticks). */
+export interface ResumenCorrida {
+  nTrades: number
+  netProfit: number
+  maxDD: number
+  winRate: number
+  profitFactor: number
+}
+
+/** Comparación barras vs ticks de la misma estrategia y periodo. */
+export interface ComparacionBarrasTicks {
+  barras: ResumenCorrida
+  ticks: ResumenCorrida
+  diferenciaNeto: number
+  diferenciaOperaciones: number
+  texto: string
+}
+
+/** Resultado de probar una estrategia sobre los ticks reales importados. */
+export interface TickBacktestResult {
+  runId: number
+  mode: 'ticks'
+  symbol: string
+  timeframe: string
+  direction: Direction
+  dataFileId: number
+  nTicks: number
+  nTicksDataset: number
+  nBars: number
+  dateFromMs: number
+  dateToMs: number
+  metrics: Metrics
+  equity: number[]
+  trades: Array<Record<string, unknown>>
+  tradesTruncadas: boolean
+  posicionAbierta: {
+    direction: Direction
+    openTimeMs: number
+    openPrice: number
+    stopLoss: number
+    takeProfit: number | null
+  } | null
+  comparacion: ComparacionBarrasTicks
+}
+
 export interface StrategyRec {
   id: number
   name: string

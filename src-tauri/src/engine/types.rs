@@ -64,8 +64,12 @@ pub enum ExitReason {
 pub struct Trade {
     pub direction: Direction,
     pub open_time: i64,
+    /// Hora exacta de entrada en ms (hora servidor en ticks; en barras,
+    /// open_time × 1000). 0 en operaciones antiguas sin registrar.
+    pub open_time_ms: i64,
     pub open_price: f64,
     pub close_time: i64,
+    pub close_time_ms: i64,
     pub close_price: f64,
     pub profit: f64, // en dinero de cuenta, tras comisiones y spread
     pub bars: u32,

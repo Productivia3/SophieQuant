@@ -133,6 +133,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("symbols", "spread_london", "real"),
         ("symbols", "spread_ny", "real"),
         ("backtest_runs", "oos_frac", "real"),
+        // H4: corridas sobre ticks distinguidas de las de barras; las
+        // anteriores quedan en 'bars', que era el único motor
+        ("backtest_runs", "mode", "text not null default 'bars' check (mode in ('bars','ticks'))"),
         ("strategies", "robust_score", "real"),
         // H3: dirección compra/venta; las estrategias anteriores quedan en
         // 'long', que era el único comportamiento del motor
@@ -821,6 +824,38 @@ mod tests {
         conn.execute(
             "insert into strategies (name, symbol_id, timeframe, origin, logic, direction)
              values ('venta', 1, 'h1', 'builder', '{}', 'short')",
+            [],
+        ).unwrap();
+    }
+
+    /// H4: una base anterior sin columna mode en backtest_runs migra y las
+    /// corridas guardadas quedan en 'bars', que era el único motor.
+    #[test]
+    fn init_schema_migra_corridas_anteriores_a_barras() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "create table backtest_runs (
+               id integer primary key, strategy_id integer not null,
+               data_file_id integer not null, engine_cfg jsonb not null,
+               build_id integer, net_profit real, gross_profit real,
+               profit_factor real, win_rate real, max_dd real, rdd real,
+               sharpe real, sortino real, z_score real, r_squared real,
+               n_trades integer, avg_trade real, wfe real, equity jsonb,
+               status text not null default 'done');
+             insert into backtest_runs (id, strategy_id, data_file_id, engine_cfg, net_profit)
+             values (3, 1, 1, '{}', 42.0);",
+        ).unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let mode: String = conn
+            .query_row("select mode from backtest_runs where id = 3", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "bars");
+        conn.execute(
+            "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, mode)
+             values (1, 1, '{}', 'ticks')",
             [],
         ).unwrap();
     }

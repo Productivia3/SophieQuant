@@ -36,10 +36,10 @@ la evidencia.
 | R1.4 | Lote fijo/riesgo porcentual, límites de volumen y posiciones | Tests min/max/step/riesgo/posiciones | Configurar y revisar órdenes en Tester | Pendiente |
 | R1.5 | Trailing configurable y persistido | Tests de trailing para ambas direcciones | EA Demo/Tester | Hecho en motor/export: trailing_atr_mult (0 = desactivado, histórico) en engine_cfg persistido por corrida e input InpTrailAtr en el EA; falta UI de configuración |
 | R1.6 | Modo hedging/netting explícito | Tests de contrato por modo | MT5 Tester hedge y netting | Pendiente |
-| R2.1 | Importación de ticks bid/ask con metadatos | Tests de parseo, orden y duplicados | Export de referencia de MT5 | Bloqueado por R0.6 |
-| R2.2 | Almacenamiento y roundtrip eficiente de ticks | Tests de integridad/roundtrip | Memoria medida en dataset de referencia | Pendiente |
-| R2.3 | Backtest tick a tick con costes y órdenes | Escenarios con P&L esperado | Comparación trade a trade en Tester | Pendiente |
-| R2.4 | Configuración MT5 completa y persistida | Test de repetición de corrida/config | Comprobar ajustes de símbolo/broker | Pendiente |
+| R2.1 | Importación de ticks bid/ask con metadatos | Tests de parseo, orden y duplicados | Export de referencia de MT5 | Hecho (2026-12-23): parser en streaming con arrastre bid/ask, informe de validación sin alterar el original y botón de importar; muestra real de un día validada, histórico completo pendiente de importar en Windows |
+| R2.2 | Almacenamiento y roundtrip eficiente de ticks | Tests de integridad/roundtrip | Memoria medida en dataset de referencia | Hecho: formato .sqt versionado en streaming (~7 bytes/tick, checksum por bloque), roundtrip y corrupción testeados; memoria con el histórico real pendiente de medir en Windows |
+| R2.3 | Backtest tick a tick con costes y órdenes | Escenarios con P&L esperado | Comparación trade a trade en Tester | Hecho el motor (2026-12-23): señales con velas cerradas, ejecución en el primer tick posterior al bid/ask real, stop/objetivo/trailing tras el hueco, comparación barras vs ticks y corrida mode='ticks'; paridad con Tester pendiente de R0.6 |
+| R2.4 | Configuración MT5 completa y persistida | Test de repetición de corrida/config | Comprobar ajustes de símbolo/broker | Parcial: engine_cfg de la corrida sobre ticks persistido y metadatos de símbolo; faltan divisa de cuenta, apalancamiento, tipo de fill y ajustes del reporte MT5 |
 | R2.5 | Coincidencia de operaciones/dirección/timestamps/SL/TP | Tests de regresión contra fixture de referencia | Strategy Tester «ticks reales» | Bloqueado por R0.6 |
 | R2.6 | Tolerancias cuantificadas y aprobadas | Tests de tolerancias calibradas | Revisar informe y aprobar límites | Bloqueado por R2.5 |
 | R2.7 | Fórmulas y métricas alineadas con MT5 | Fixtures por métrica | Informe de referencia de MT5 | Bloqueado por R0.6 |

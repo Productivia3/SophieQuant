@@ -83,6 +83,7 @@ create table if not exists backtest_runs (
   n_trades integer, avg_trade real, wfe real,
   equity jsonb,
   oos_frac real,
+  mode text not null default 'bars' check (mode in ('bars','ticks')),
   status text not null default 'running' check (status in ('running','done','error','cancelled'))
 );
 create index if not exists idx_bt_strategy on backtest_runs(strategy_id, status);

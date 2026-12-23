@@ -137,8 +137,10 @@ pub fn run_signals(
                 out.trades.push(Trade {
                     direction: dir,
                     open_time: entry_time,
+                    open_time_ms: entry_time * 1000,
                     open_price: entry_price,
                     close_time: b.time,
+                    close_time_ms: b.time * 1000,
                     close_price: px,
                     profit,
                     bars: i as u32, // aproximación V1, como hasta ahora

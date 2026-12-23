@@ -7,6 +7,7 @@ pub mod backtest;
 pub mod genetic;
 pub mod datastore;
 pub mod ticks;
+pub mod tick_backtest;
 pub mod rules;
 pub mod ops;
 pub mod verdicts;

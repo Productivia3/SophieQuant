@@ -547,6 +547,18 @@ impl TickBarAggregator {
     pub fn finish(&mut self) -> Option<Bar> {
         self.current.take()
     }
+
+    /// Fin (exclusivo) del cubo de la vela en curso, en ms de hora servidor.
+    /// El motor tick lo usa para cerrar la vela por tiempo aunque el tick
+    /// que cruza el límite solo traiga ask, como hace MT5 con su nueva vela.
+    pub fn current_bucket_end_ms(&self) -> Option<i64> {
+        self.current.as_ref().map(|bar| bar.time * 1000 + self.bucket_ms)
+    }
+
+    /// Cierra la vela en curso y la devuelve (cierre por tiempo).
+    pub fn take_current(&mut self) -> Option<Bar> {
+        self.current.take()
+    }
 }
 
 /// Agrega una lista de ticks a velas del timeframe dado (p. ej. "h1" para

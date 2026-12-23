@@ -32,7 +32,7 @@ pub fn load_strategy(db: &Connection, id: i64) -> Result<Option<StrategyCore>, S
             "select s.name, s.template_id, s.params, s.direction,
                     (select df.file_path from backtest_runs b
                        join data_files df on df.id = b.data_file_id
-                      where b.strategy_id = s.id order by b.id desc limit 1)
+                      where b.strategy_id = s.id and b.mode = 'bars' order by b.id desc limit 1)
              from strategies s where s.id = ?1",
             q![id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(4)?, r.get(3)?)),
@@ -57,7 +57,7 @@ pub fn load_strategy(db: &Connection, id: i64) -> Result<Option<StrategyCore>, S
 pub fn stored_equity(db: &Connection, strategy_id: i64) -> Option<Vec<f64>> {
     let raw: Option<Option<String>> = db
         .query_row(
-            "select equity from backtest_runs where strategy_id = ?1 order by id desc limit 1",
+            "select equity from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
             q![strategy_id],
             |r| r.get::<_, Option<String>>(0),
         )
@@ -75,7 +75,7 @@ pub fn stored_metrics(db: &Connection, strategy_id: i64) -> Option<Metrics> {
         .query_row(
             "select net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd,
                     sharpe, sortino, z_score, r_squared, n_trades, avg_trade
-             from backtest_runs where strategy_id = ?1 order by id desc limit 1",
+             from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
             q![strategy_id],
             |r| {
                 Ok(Metrics {
@@ -1317,8 +1317,10 @@ mod tests {
                 direction: super::super::types::Direction::Long,
                 stop_loss: None, take_profit: None, exit_reason: ExitReason::Signal,
                 open_time: 0,
+                open_time_ms: 0,
                 open_price: 1.0,
                 close_time: 1,
+                close_time_ms: 1000,
                 close_price: 1.0,
                 profit,
                 bars: 1,

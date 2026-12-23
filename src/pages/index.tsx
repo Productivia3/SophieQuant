@@ -6,7 +6,9 @@ import {
   ArrowDown, ArrowUp, ArrowUpDown,
 } from 'lucide-react'
 import { api, onBuildEvent } from '../lib/api'
-import type { BuildRec, BuildStatus, Platform, StrategyRec, Timeframe } from '../lib/types'
+import type {
+  BuildRec, BuildStatus, DataFileRec, Platform, StrategyRec, TickBacktestResult, Timeframe,
+} from '../lib/types'
 import { Page } from '../components/Page'
 import { Button } from '../components/Button'
 import { Badge } from '../components/Badge'
@@ -680,7 +682,28 @@ export function S05Strategy() {
   const [riesgoBusy, setRiesgoBusy] = useState(false)
   const [caMsg, setCaMsg] = useState<string | null>(null)
   const [caBusy, setCaBusy] = useState(false)
+  const [tickDataset, setTickDataset] = useState<DataFileRec | null>(null)
+  const [tickSymbolName, setTickSymbolName] = useState<string | null>(null)
+  const [tickResult, setTickResult] = useState<TickBacktestResult | null>(null)
+  const [tickMsg, setTickMsg] = useState<string | null>(null)
+  const [tickBusy, setTickBusy] = useState(false)
   useEffect(() => { api.getStrategy(+id!).then(setS) }, [id])
+  useEffect(() => {
+    if (!s) return
+    let alive = true
+    Promise.all([api.listDataFiles(), api.listSymbols()])
+      .then(([files, symbols]) => {
+        if (!alive) return
+        const symbolId = s.symbolId > 0
+          ? s.symbolId
+          : symbols.find(sym => sym.name === s.symbol)?.id
+        setTickSymbolName(s.symbol ?? symbols.find(sym => sym.id === symbolId)?.name ?? null)
+        setTickDataset(
+          files.find(f => f.storageKind === 'mt5_ticks' && f.symbolId === symbolId) ?? null)
+      })
+      .catch(() => { if (alive) setTickDataset(null) })
+    return () => { alive = false }
+  }, [s])
   useEffect(() => {
     api.listCustomAnalyses(+id!).then(setHistorial).catch(() => setHistorial([]))
   }, [id])
@@ -715,6 +738,18 @@ export function S05Strategy() {
       setCaMsg(e instanceof Error ? e.message : String(e))
     } finally {
       setCaBusy(false)
+    }
+  }
+
+  async function probarSobreTicks() {
+    if (!s) return
+    setTickBusy(true); setTickMsg(null)
+    try {
+      setTickResult(await api.runTickBacktest(s.id))
+    } catch (e) {
+      setTickMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setTickBusy(false)
     }
   }
 
@@ -779,6 +814,43 @@ export function S05Strategy() {
           </div>
 
           <VerdictCard strategyIds={[s.id]} title="Veredictos de robustez de esta estrategia" />
+
+          <section className="rounded-md border border-border bg-surface p-3">
+            <div className="mb-2 flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-muted">Probar sobre ticks</h2>
+              <Button variant="secondary" size="sm" loading={tickBusy} className="ml-auto"
+                onClick={() => void probarSobreTicks()}>
+                Probar sobre ticks
+              </Button>
+            </div>
+            <p className="mb-2 text-xs text-muted">
+              La misma estrategia, pero viendo el precio tick a tick con el bid/ask real de
+              tus ticks importados, como lo ve MT5. Las señales salen de velas cerradas y la
+              ejecución ocurre en el primer tick posterior.
+              {tickDataset
+                ? ` Hay ${(tickDataset.nTicks ?? 0).toLocaleString('es-ES')} ticks importados de ${tickSymbolName ?? 'este símbolo'}.`
+                : ' Todavía no hay ticks importados para este símbolo: impórtalos en Datos con «Importar ticks MT5».'}
+              {!api.isDesktop() &&
+                ' En el navegador no se puede: requiere la aplicación de escritorio y tus datos locales, y no se simula ningún resultado.'}
+            </p>
+            {tickMsg && <p className="text-xs text-muted" role="status">{tickMsg}</p>}
+            {tickResult && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-3 text-xs text-muted">
+                  <span>Beneficio neto sobre ticks{' '}
+                    <b className="text-text">{fmtMoney(tickResult.metrics.netProfit)}</b></span>
+                  <span>Operaciones <b className="text-text">{tickResult.metrics.nTrades}</b></span>
+                  <span>Max DD <b className="text-text">{fmtNum(tickResult.metrics.maxDD, 1)} %</b></span>
+                  <span>Ticks recorridos{' '}
+                    <b className="text-text">{tickResult.nTicks.toLocaleString('es-ES')}</b></span>
+                  {tickResult.posicionAbierta && (
+                    <span>Queda una posición abierta al final de los ticks, sin contar como operación.</span>
+                  )}
+                </div>
+                <p className="text-xs text-muted">{tickResult.comparacion.texto}</p>
+              </div>
+            )}
+          </section>
 
           <section className="rounded-md border border-border bg-surface p-3">
             <div className="mb-2 flex items-center gap-2">

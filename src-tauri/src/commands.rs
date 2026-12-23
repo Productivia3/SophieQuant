@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::datastore::{self, Qfn};
+use crate::engine::tick_backtest::{self, TickBacktester};
 use crate::engine::ticks::{self, TickImportReport, TickStoreWriter};
 use crate::engine::genetic::{self, BuildConfig, BuildReporter};
 use crate::engine::rules::Template;
@@ -130,7 +131,7 @@ fn cfg_for_symbol(db: &Connection, strategy_id: i64) -> EngineCfg {
     // lo guardado en la ultima corrida (balance, lotes, stop/objetivo)
     let engine_guardado: Option<String> = db
         .query_row(
-            "select engine_cfg from backtest_runs where strategy_id = ?1 order by id desc limit 1",
+            "select engine_cfg from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
             q![strategy_id],
             |r| r.get::<_, Option<String>>(0),
         )
@@ -523,6 +524,165 @@ pub fn import_ticks_registered(
     Ok((dataset, calidad))
 }
 
+/// Prueba una estrategia sobre los ticks reales importados de su símbolo
+/// (H4): señales con velas cerradas y ejecución tick a tick con bid/ask
+/// reales, en streaming desde el .sqt local. La corrida queda registrada en
+/// backtest_runs con mode='ticks'; el banco y la ficha siguen mostrando la
+/// última corrida en barras, para no mezclar ambos resultados.
+///
+/// Async porque años de ticks tardan: la DB solo se toca al cargar la
+/// estrategia/dataset y al registrar la corrida, no durante la lectura.
+#[tauri::command(async)]
+pub fn run_tick_backtest(
+    state: State<AppState>, strategy_id: i64,
+) -> Result<serde_json::Value, String> {
+    let plan = {
+        let db = state.db.lock();
+        tick_backtest_plan(&db, strategy_id)?
+    };
+    let resultado = execute_tick_backtest(&plan)?;
+    let db = state.db.lock();
+    persist_tick_backtest(&db, &plan, resultado)
+}
+
+/// Todo lo que la corrida sobre ticks necesita, cargado de la DB de una vez.
+struct TickBacktestPlan {
+    strategy_id: i64,
+    symbol_name: String,
+    timeframe: String,
+    template: Template,
+    params: [f64; 3],
+    direction: Direction,
+    cfg: EngineCfg,
+    data_file_id: i64,
+    ticks_path: String,
+    n_ticks_dataset: i64,
+}
+
+fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestPlan, String> {
+    let (symbol_id, symbol_name, timeframe, template_id, params_json, direction_saved):
+        (i64, String, String, Option<i64>, Option<String>, Option<String>) = db
+        .query_row(
+            "select s.symbol_id, sy.name, s.timeframe, s.template_id, s.params, s.direction
+             from strategies s join symbols sy on sy.id = s.symbol_id where s.id = ?1",
+            q![strategy_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or("estrategia no encontrada")?;
+    let dataset: Option<(i64, String, i64)> = db
+        .query_row(
+            "select id, file_path, n_ticks from data_files
+             where symbol_id = ?1 and timeframe = 'tick' and storage_kind = 'mt5_ticks'
+               and status = 'ready'",
+            q![symbol_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (data_file_id, ticks_path, n_ticks_dataset) = dataset.ok_or_else(|| {
+        format!(
+            "no hay ticks importados para {symbol_name}: impórtalos en Datos con \
+             «Importar ticks MT5» y vuelve a probarlo"
+        )
+    })?;
+    let params: [f64; 3] = params_json
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+        .and_then(|v| v.get("p").and_then(|x| serde_json::from_value::<Vec<f64>>(x.clone()).ok()))
+        .and_then(|v| <[f64; 3]>::try_from(v).ok())
+        .unwrap_or([20.0, 50.0, 0.0]);
+    Ok(TickBacktestPlan {
+        strategy_id,
+        symbol_name,
+        timeframe,
+        template: Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross),
+        params,
+        direction: Direction::from_saved(direction_saved.as_deref()),
+        cfg: cfg_for_symbol(db, strategy_id),
+        data_file_id,
+        ticks_path,
+        n_ticks_dataset,
+    })
+}
+
+fn execute_tick_backtest(
+    plan: &TickBacktestPlan,
+) -> Result<tick_backtest::TickBacktestOutput, String> {
+    let mut engine = TickBacktester::new(
+        &plan.timeframe, plan.template, plan.params, &plan.cfg, plan.direction,
+    )?
+    .collect_bars(true);
+    ticks::read_tick_store_file(std::path::Path::new(&plan.ticks_path), &mut |tick| {
+        engine.push_tick(tick);
+    })?;
+    Ok(engine.finish())
+}
+
+fn persist_tick_backtest(
+    db: &Connection,
+    plan: &TickBacktestPlan,
+    resultado: tick_backtest::TickBacktestOutput,
+) -> Result<serde_json::Value, String> {
+    let comparacion = tick_backtest::compare_with_bars(
+        &resultado, plan.template, plan.params, &plan.cfg, plan.direction,
+    );
+    let m = &resultado.output.metrics;
+    db.execute(
+        "insert into backtest_runs (strategy_id, data_file_id, engine_cfg,
+           net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
+           sortino, z_score, r_squared, n_trades, avg_trade, wfe, equity, oos_frac,
+           mode, status)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                 ?15, 0, ?16, null, 'ticks', 'done')",
+        q![
+            plan.strategy_id,
+            plan.data_file_id,
+            serde_json::to_string(&plan.cfg).unwrap_or_default(),
+            m.net_profit, m.gross_profit, m.profit_factor, m.win_rate, m.max_dd,
+            m.rdd, m.sharpe, m.sortino, m.z_score, m.r_squared,
+            m.n_trades as i64, m.avg_trade,
+            serde_json::to_string(&resultado.output.equity).unwrap_or_default(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let run_id = db.last_insert_rowid();
+    // las operaciones se devuelven acotadas: con años de ticks pueden ser
+    // miles y la interfaz solo necesita enseñar el resumen y una muestra
+    const MAX_TRADES: usize = 500;
+    let total_trades = resultado.output.trades.len();
+    let trades: Vec<_> = resultado.output.trades.iter().take(MAX_TRADES).collect();
+    Ok(serde_json::json!({
+        "runId": run_id,
+        "mode": "ticks",
+        "symbol": plan.symbol_name,
+        "timeframe": plan.timeframe,
+        "direction": plan.direction.as_str(),
+        "dataFileId": plan.data_file_id,
+        "nTicks": resultado.n_ticks,
+        "nTicksDataset": plan.n_ticks_dataset,
+        "nBars": resultado.n_bars,
+        "dateFromMs": resultado.date_from_ms,
+        "dateToMs": resultado.date_to_ms,
+        "metrics": m,
+        "equity": resultado.output.equity,
+        "trades": trades,
+        "tradesTruncadas": total_trades > MAX_TRADES,
+        "posicionAbierta": resultado.posicion_abierta,
+        "comparacion": comparacion,
+    }))
+}
+
+/// Corrida sobre ticks completa sin Tauri, para poder testearla.
+pub fn run_tick_backtest_registered(
+    db: &Connection,
+    strategy_id: i64,
+) -> Result<serde_json::Value, String> {
+    let plan = tick_backtest_plan(db, strategy_id)?;
+    let resultado = execute_tick_backtest(&plan)?;
+    persist_tick_backtest(db, &plan, resultado)
+}
+
 #[tauri::command]
 pub fn list_templates(state: State<AppState>) -> Result<Vec<TemplateRow>, String> {
     let db = state.db.lock();
@@ -816,7 +976,7 @@ fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id and b.id = (
-            select id from backtest_runs where strategy_id = s.id order by id desc limit 1)
+            select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
          order by (b.net_profit is null), b.net_profit desc").map_err(|e| e.to_string())?;
     let rows = st.query_map([], |r| {
         let equity_raw: Option<String> = r.get(11).ok();
@@ -866,7 +1026,7 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id
-             and b.id = (select id from backtest_runs where strategy_id = s.id order by id desc limit 1)
+             and b.id = (select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
          where s.id = ?1").map_err(|e| e.to_string())?;
     let row = st.query_row(q![id], |r| {
         let equity_raw: Option<String> = r.get(16).ok();
@@ -928,7 +1088,7 @@ pub fn export_strategy(
     // export tienen que ser los de verdad, no unos genericos
     let cfg_raw: Option<String> = db
         .query_row(
-            "select engine_cfg from backtest_runs where strategy_id = ?1 order by id desc limit 1",
+            "select engine_cfg from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
             q![strategy_id],
             |r| r.get(0),
         )
@@ -1054,7 +1214,7 @@ pub fn run_custom_analysis(
             .query_row(
                 "select df.file_path from backtest_runs b
                  join data_files df on df.id = b.data_file_id
-                 where b.strategy_id = ?1 order by b.id desc limit 1",
+                 where b.strategy_id = ?1 and b.mode = 'bars' order by b.id desc limit 1",
                 q![strategy_id],
                 |r| r.get(0),
             )
@@ -1175,7 +1335,7 @@ pub fn export_strategy_csv(
         db.query_row(
             "select df.file_path from backtest_runs b
              join data_files df on df.id = b.data_file_id
-             where b.strategy_id = ?1 order by b.id desc limit 1",
+             where b.strategy_id = ?1 and b.mode = 'bars' order by b.id desc limit 1",
             q![strategy_id],
             |r| r.get(0),
         )
@@ -1249,7 +1409,7 @@ pub fn analyze_strategy_risk(
             .query_row(
                 "select df.file_path from backtest_runs b
                  join data_files df on df.id = b.data_file_id
-                 where b.strategy_id = ?1 order by b.id desc limit 1",
+                 where b.strategy_id = ?1 and b.mode = 'bars' order by b.id desc limit 1",
                 q![strategy_id],
                 |r| r.get(0),
             )
@@ -1402,7 +1562,7 @@ pub fn compute_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>)
             .map_err(|e| e.to_string())?;
         let run_dataset_id: Option<i64> = db
             .query_row(
-                "select data_file_id from backtest_runs where strategy_id = ?1 order by id desc limit 1",
+                "select data_file_id from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
                 q![id],
                 |r| r.get(0),
             )
@@ -1493,7 +1653,7 @@ pub fn save_strategy_logic(
                 "select df.file_path, b.engine_cfg, b.data_file_id
                  from strategies s
                  join backtest_runs b on b.id = (
-                    select id from backtest_runs where strategy_id = s.id order by id desc limit 1)
+                    select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
                  join data_files df on df.id = b.data_file_id
                  where s.id = ?1",
                 q![strategy_id],
@@ -2790,5 +2950,121 @@ mod tests {
         assert!(!dir.join("GBPUSD_H1_tick.sqt.partial").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// H4: probar una estrategia sobre los ticks importados registra la
+    /// corrida con mode='ticks', devuelve métricas y comparación con
+    /// barras, y el banco sigue mostrando la última corrida en barras.
+    #[test]
+    fn backtest_sobre_ticks_registra_corrida_y_compara_con_barras() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')",
+            [],
+        )
+        .unwrap();
+        let sym = conn.last_insert_rowid();
+        seed_templates(&conn).unwrap();
+
+        // ticks sintéticos m1: plano, ruptura al alza en la vela 10 y caída
+        // con hueco en la 31 que toca el stop
+        let dir = std::env::temp_dir().join(format!("qf_tick_bt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("GBPUSD_ticks.csv");
+        let mut texto = String::from("<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\r\n");
+        for i in 0..80 {
+            let bid = if i < 10 {
+                1.1000
+            } else if i == 10 {
+                1.1010
+            } else if i < 31 {
+                1.1012
+            } else {
+                1.0970
+            };
+            texto.push_str(&format!(
+                "2026.01.02\t{:02}:{:02}:00.000\t{:.5}\t{:.5}\t\t\t6\r\n",
+                i / 60,
+                i % 60,
+                bid,
+                bid + 0.0002
+            ));
+        }
+        std::fs::write(&csv, texto).unwrap();
+        import_ticks_registered(&conn, &dir, sym, &csv).unwrap();
+
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, template_id, origin, logic, params, direction)
+             values ('Ruptura ticks', ?1, 'm1', 3, 'builder', '{}', '{\"p\":[5,2,3]}', 'long')",
+            q![sym],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+
+        // corrida en barras previa: el banco debe seguir enseñando esta
+        conn.execute(
+            "insert into data_files (symbol_id, timeframe, storage_kind, file_path, status)
+             values (?1, 'm1', 'imported_csv', 'x.qfn', 'ready')",
+            q![sym],
+        )
+        .unwrap();
+        let bar_dataset = conn.last_insert_rowid();
+        conn.execute(
+            "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, net_profit, status)
+             values (?1, ?2, '{}', 123.0, 'done')",
+            q![sid, bar_dataset],
+        )
+        .unwrap();
+
+        let r = run_tick_backtest_registered(&conn, sid).expect("corrida sobre ticks");
+        assert_eq!(r["mode"], "ticks");
+        assert_eq!(r["nTicks"], 80);
+        assert_eq!(r["metrics"]["nTrades"], 1);
+        assert_eq!(r["trades"][0]["exitReason"], "stop_loss");
+        assert!(r["comparacion"]["texto"].as_str().unwrap().contains("Sobre ticks"));
+
+        let (mode, net): (String, f64) = conn
+            .query_row(
+                "select mode, net_profit from backtest_runs where id = ?1",
+                q![r["runId"].as_i64().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(mode, "ticks");
+        assert!(net < 0.0, "el hueco contra el stop pierde: {net}");
+
+        // el banco no mezcla: sigue con la corrida en barras (123)
+        let banco = list_bank_rows(&conn).unwrap();
+        assert_eq!(banco[0]["netProfit"], 123.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sin ticks importados para el símbolo, error claro y sin corrida.
+    #[test]
+    fn backtest_sobre_ticks_sin_dataset_falla_claro() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('EURUSD', 'forex')",
+            [],
+        )
+        .unwrap();
+        let sym = conn.last_insert_rowid();
+        seed_templates(&conn).unwrap();
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, template_id, origin, logic, params)
+             values ('Sin ticks', ?1, 'h1', 1, 'builder', '{}', '{\"p\":[5,20,0]}')",
+            q![sym],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        let err = run_tick_backtest_registered(&conn, sid).unwrap_err();
+        assert!(err.contains("no hay ticks importados para EURUSD"), "{err}");
+        let n: i64 = conn
+            .query_row("select count(*) from backtest_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 }

@@ -346,6 +346,18 @@ test.describe('F02 revisar resultados', () => {
     expect(a11y.violations).toEqual([])
   })
 
+  test('H4 la ficha ofrece probar sobre ticks y en navegador pide escritorio', async ({ page }) => {
+    // la estrategia 1 del seed es EURUSD, que tiene ticks importados en el seed
+    await page.goto('/#/strategy/1')
+    await expect(page.getByRole('heading', { name: /probar sobre ticks/i })).toBeVisible()
+    await expect(page.getByText(/ticks importados de EURUSD/i)).toBeVisible()
+    await expect(page.getByText(/requiere la aplicación de escritorio y tus datos locales/i)).toBeVisible()
+    await page.getByRole('button', { name: /probar sobre ticks/i }).click()
+    await expect(page.getByRole('status').filter({ hasText: /no se simula ningún resultado/i })).toBeVisible()
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
+  })
+
   test('F02-E1 estrategia marcada dirty muestra aviso de revisión', async ({ page }) => {
     await page.goto('/#/strategy/3')
     await expect(page.getByRole('alert')).toContainText(/estrategia marcada para revisión/i)

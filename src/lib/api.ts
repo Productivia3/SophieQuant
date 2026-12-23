@@ -6,6 +6,7 @@
 import type {
   BuildRec, BuildKind, DataFileRec, Metrics, Platform,
   Direction, StrategyRec, SymbolRec, TemplateRec, BacktestRunRec, WorkstepEvent, Timeframe,
+  TickBacktestResult,
 } from './types'
 
 // ── seed ───────────────────────────────────────────────────────────
@@ -869,6 +870,21 @@ export const api = {
     const r = await realStrict<{ dataset: DataFileRec; calidad: TickImportQuality }>(
       'import_ticks_mt5', { symbolId, path })
     if (!r) throw new Error('La importación de ticks MT5 requiere la aplicación de escritorio.')
+    return r
+  },
+
+  /**
+   * Prueba la estrategia sobre los ticks reales importados de su símbolo.
+   * Solo en escritorio: los ticks viven en el ordenador del usuario y el
+   * navegador no simula el resultado.
+   */
+  async runTickBacktest(strategyId: number): Promise<TickBacktestResult> {
+    const r = await realStrict<TickBacktestResult>('run_tick_backtest', { strategyId })
+    if (!r) {
+      throw new Error(
+        'Probar sobre ticks requiere la aplicación de escritorio y los ticks importados en tu ordenador. ' +
+        'En el navegador no se simula ningún resultado.')
+    }
     return r
   },
 

@@ -216,6 +216,16 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   Sin la entrega R0.6 solo cabe preparar formato e importador contra un
   fixture sintético pequeño; no se declara paridad hasta tener la muestra
   real.
+  Avance 2026-12-23: importador MT5 con validación e informe (R2.1),
+  almacenamiento local .sqt en streaming con roundtrip e integridad
+  (R2.2) y motor de backtest sobre ticks (R2.3: señales con velas
+  cerradas, ejecución en el primer tick posterior al bid/ask real sin
+  sumar el spread modelado, stop/objetivo/trailing al precio del tick que
+  los toca, comparación barras vs ticks y corrida registrada con
+  mode='ticks'). La búsqueda sigue en barras; ticks para validar.
+  Pendiente de H4: paridad trade a trade contra el reporte de Strategy
+  Tester (R2.5, bloqueada por la entrega R0.6), tolerancias D9,
+  zona horaria D10 y la configuración MT5 completa de R2.4.
 - **H5:** R3.1 representación completa sobre el diseño de H3, con el máximo
   de 3 condiciones de entrada como regla del modelo; R3.3 MACD y CCI con
   fixtures (validar también SMA/EMA/RSI/ATR); R3.4 los 11 patrones con

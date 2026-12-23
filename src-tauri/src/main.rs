@@ -39,6 +39,7 @@ fn main() {
             commands::list_data_files,
             commands::import_data_csv,
             commands::import_ticks_mt5,
+            commands::run_tick_backtest,
             commands::list_templates,
             commands::start_build,
             commands::list_builds,
