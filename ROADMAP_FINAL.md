@@ -236,6 +236,25 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   presupuesto de R0.5. Indicadores y patrones pueden adelantarse en paralelo
   a H4 si hay capacidad, porque sus fixtures no necesitan ticks; la
   integración con búsqueda, no.
+  Avance 2026-12-23: regla común implementada (dirección + 1..3 condiciones
+  + salida fuera del conteo) compartida por generador, editor, backtest en
+  barras y ticks, robustez y exportador MQL5, con validación única que
+  rechaza más de 3 condiciones, repetidas y parámetros fuera de rango.
+  Catálogo: 8 indicadores (cruce de medias, precio frente a EMA/SMA, RSI,
+  MACD, CCI, ruptura, volatilidad ATR) y los 11 patrones; por dirección 14
+  tipos utilizables y 469 formas de regla (938 entre compra y venta) antes
+  de variar parámetros. Combinación con estado: se entra cuando todas las
+  condiciones están activas y alguna da su evento en la vela cerrada; no
+  hay bloques OR anidados. Las 3 plantillas históricas se convierten sin
+  cambiar señales ni resultados (test de equivalencia) y las estrategias
+  guardadas antiguas siguen abriendo. El generador explora el catálogo
+  completo en ambas direcciones (la plantilla elegida es semilla, no
+  encierro), muta añadiendo/quitando/cambiando condiciones sin salir de
+  1..3, mantiene el mínimo de operaciones configurable y prefiere menos
+  condiciones a igualdad de resultado. Ficha con contador «N de 3» y editor
+  que bloquea la cuarta. Pendiente de H5: R3.6 matriz método × dirección ×
+  timeframe, R3.8 semilla/diagnóstico en UI, R3.9 escalado en Windows y la
+  prueba manual en Windows/MetaEditor.
 - **H6:** R4.1 separación IS/OOS/holdout; R4.6 invalidación; R4.3 Monte
   Carlo no tautológico; R4.2 fórmulas reproducibles sobre ticks; R4.4 gates
   explicables; R4.5 ranking transparente que no bloquea la exportación.

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backtest;
 use super::robust::{self, MetricFilter, Robustness};
+use super::rule::{Condition, Rule, MAX_ENTRY_CONDITIONS};
 use super::rules::Template;
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg};
 
@@ -54,11 +55,9 @@ impl Default for BuildConfig {
 
 #[derive(Clone)]
 pub struct GenStrat {
-    pub tmpl: Template,
-    pub params: [f64; 3],
-    /// Compra o venta: dimensión del genoma, no una condición de entrada
-    /// (no consume del máximo de 3 de D5).
-    pub direction: Direction,
+    /// Regla común completa: dirección + 1..=3 condiciones + salida.
+    /// La dirección no consume del máximo de 3 de D5.
+    pub rule: Rule,
     pub name: String,
     pub result: BacktestOutput,
     /// Componentes del score de robustez (0-100) y su score final.
@@ -70,7 +69,7 @@ pub struct BuildOutcome {
     pub summary: String,
 }
 
-fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f64) {
+fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f64, f64) {
     let metrics = &candidate.result.metrics;
     let min_trades = if bcfg.min_trades == 0 {
         1.0
@@ -103,7 +102,10 @@ fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f6
         }
     }
 
-    (passed, proximity, metrics.profit_factor)
+    // a igualdad de lo demás, preferir menos condiciones: más simple,
+    // menos overfitting (D5)
+    (passed, proximity, metrics.profit_factor,
+     -(candidate.rule.conditions.len() as f64))
 }
 
 /// La población inicial explora compra y venta por igual (mitad y mitad).
@@ -111,32 +113,146 @@ fn direction_seed(i: usize) -> Direction {
     if i % 2 == 0 { Direction::Long } else { Direction::Short }
 }
 
+/// Condición aleatoria del catálogo completo para esa dirección, con
+/// parámetros perturbados dentro de rango. Determinista por semilla.
+fn random_condition(dir: Direction, seed: u64, excluir: &[String]) -> Option<Condition> {
+    let catalogo: Vec<Condition> = Rule::catalog(dir).into_iter()
+        .filter(|c| !excluir.contains(&c.identity_key()))
+        .collect();
+    if catalogo.is_empty() { return None }
+    let mut state = xorshift(seed.max(1));
+    let idx = (rnd(&mut state) * catalogo.len() as f64) as usize % catalogo.len();
+    let base = catalogo[idx].clone();
+    let params: Vec<f64> = base.numeric_params().iter()
+        .map(|v| {
+            let noise = (rnd(&mut state) - 0.5) * 0.7 * v.abs().max(1.0);
+            (v + noise).max(1.0)
+        })
+        .collect();
+    let candidata = base.with_numeric_params(&params);
+    // si la perturbación la deja inválida, se usa la de catálogo
+    if Rule::new(dir, vec![candidata.clone()]).is_ok() {
+        Some(candidata)
+    } else {
+        Some(base)
+    }
+}
+
+/// Regla aleatoria de 1 a 3 condiciones distintas. Si hay plantilla semilla
+/// elegida por el usuario, entra como primera condición y el resto explora
+/// el catálogo: la plantilla orienta, no encierra la búsqueda.
+fn random_rule(dir: Direction, seed: u64, plantilla: Option<Template>) -> Rule {
+    let mut state = xorshift(seed.max(1));
+    let cuantas = 1 + (rnd(&mut state) * MAX_ENTRY_CONDITIONS as f64) as usize
+        % MAX_ENTRY_CONDITIONS;
+    let mut conditions: Vec<Condition> = Vec::new();
+    if let Some(tmpl) = plantilla {
+        let base = Rule::from_template(tmpl, tmpl.default_params(), dir);
+        conditions.push(base.conditions[0].clone());
+    }
+    while conditions.len() < cuantas {
+        let excluir: Vec<String> = conditions.iter().map(|c| c.identity_key()).collect();
+        let Some(cond) = random_condition(dir, seed.wrapping_add(conditions.len() as u64 * 131 + 7), &excluir)
+        else { break };
+        conditions.push(cond);
+    }
+    if conditions.is_empty() {
+        conditions.push(Condition::MaCross { fast: 20, slow: 50 });
+    }
+    let mut rule = Rule { direction: dir, conditions, exit: Default::default() };
+    // salida variada pero sensata: stop 1,5-3 ATR, objetivo 2-4,5 o sin objetivo
+    rule.exit.sl_atr_mult = 1.5 + rnd(&mut state) * 1.5;
+    rule.exit.tp_atr_mult = if rnd(&mut state) < 0.2 { 0.0 } else { 2.0 + rnd(&mut state) * 2.5 };
+    if rule.validate().is_err() {
+        rule.exit = Default::default();
+    }
+    rule
+}
+
+/// Mutación de una regla sin salir nunca de 1..=3 condiciones: perturbar
+/// parámetros, añadir una condición, quitar una, cambiar una por otra del
+/// catálogo o girar la dirección (1 de cada 8). Determinista por semilla.
+fn mutate_rule(base: &Rule, seed: u64) -> Rule {
+    let mut state = xorshift(seed.max(1));
+    let mut rule = base.clone();
+    if seed % 8 == 3 {
+        // girar el sentido; los patrones incompatibles se sustituyen por su
+        // contrario para que la regla siga siendo válida
+        rule.direction = rule.direction.opposite();
+        for cond in rule.conditions.iter_mut() {
+            if let Condition::Pattern { pattern } = cond {
+                if !pattern.compatible(rule.direction) {
+                    if let Some(contrario) = pattern.opposite() {
+                        *pattern = contrario;
+                    }
+                }
+            }
+        }
+    }
+    match seed % 4 {
+        0 => {
+            // perturbar parámetros de todas las condiciones
+            for cond in rule.conditions.iter_mut() {
+                let params: Vec<f64> = cond.numeric_params().iter()
+                    .map(|v| {
+                        let noise = (rnd(&mut state) - 0.5) * 0.36 * v.abs().max(1.0);
+                        (v + noise).max(1.0)
+                    })
+                    .collect();
+                if !params.is_empty() {
+                    *cond = cond.with_numeric_params(&params);
+                }
+            }
+        }
+        1 if rule.conditions.len() < MAX_ENTRY_CONDITIONS => {
+            let excluir: Vec<String> = rule.conditions.iter().map(|c| c.identity_key()).collect();
+            if let Some(cond) = random_condition(rule.direction, seed.wrapping_add(17), &excluir) {
+                rule.conditions.push(cond);
+            }
+        }
+        2 if rule.conditions.len() > 1 => {
+            let idx = (rnd(&mut state) * rule.conditions.len() as f64) as usize
+                % rule.conditions.len();
+            rule.conditions.remove(idx);
+        }
+        _ => {
+            // cambiar una condición por otra del catálogo
+            let idx = (rnd(&mut state) * rule.conditions.len() as f64) as usize
+                % rule.conditions.len();
+            let excluir: Vec<String> = rule.conditions.iter().enumerate()
+                .filter(|(i, _)| *i != idx)
+                .map(|(_, c)| c.identity_key())
+                .collect();
+            if let Some(cond) = random_condition(rule.direction, seed.wrapping_add(29), &excluir) {
+                rule.conditions[idx] = cond;
+            }
+        }
+    }
+    // si la mutación la deja inválida, se conserva la original
+    if rule.validate().is_ok() { rule } else { base.clone() }
+}
+
 fn next_generation(
     generation: usize,
     template_id: i64,
     passed: &[GenStrat],
     elites: &[GenStrat],
-) -> Vec<(Template, Direction, [f64; 3])> {
-    let templates = [Template::MaCross, Template::RsiReversion, Template::AtrBreakout];
+) -> Vec<Rule> {
+    let plantilla = if template_id > 0 { Template::from_id(template_id) } else { None };
     (0..24)
         .map(|i| {
-            let base = if !passed.is_empty() && i % 2 == 1 {
-                let candidate = &passed[i % passed.len()];
-                (candidate.tmpl, candidate.direction, candidate.params)
-            } else if passed.is_empty() && !elites.is_empty() && i % 2 == 1 {
-                let candidate = &elites[(generation + i) % elites.len()];
-                (candidate.tmpl, candidate.direction, candidate.params)
-            } else if template_id > 0 {
-                let template = Template::from_id(template_id).unwrap_or(templates[i % 3]);
-                (template, direction_seed(i), template.default_params())
-            } else {
-                (templates[i % 3], direction_seed(i), templates[i % 3].default_params())
-            };
-            // mutación de dirección: 1 de cada 8 hijos cambia de sentido;
-            // el resto hereda el de su padre (o el de la semilla)
             let seed = generation as u64 * 97 + i as u64;
-            let direction = if seed % 8 == 3 { base.1.opposite() } else { base.1 };
-            (base.0, direction, mutate(base.2, 0.18, seed))
+            if !passed.is_empty() && i % 2 == 1 {
+                mutate_rule(&passed[i % passed.len()].rule, seed)
+            } else if passed.is_empty() && !elites.is_empty() && i % 2 == 1 {
+                mutate_rule(&elites[(generation + i) % elites.len()].rule, seed)
+            } else {
+                // exploración amplia: reglas nuevas del catálogo completo;
+                // la plantilla elegida orienta como primera condición en
+                // la mitad de las semillas
+                let semilla = if i % 2 == 0 { plantilla } else { None };
+                random_rule(direction_seed(i), seed.wrapping_add(1000), semilla)
+            }
         })
         .collect()
 }
@@ -164,20 +280,17 @@ pub fn build(
         bars
     };
 
-    // población inicial: variantes de la plantilla elegida con params aleatorios
-    let templates = [Template::MaCross, Template::RsiReversion, Template::AtrBreakout];
-    let seeds: Vec<(Template, Direction, [f64; 3])> = (0..24)
+    // población inicial: reglas del catálogo completo, mitad compra y
+    // mitad venta; la plantilla elegida orienta la mitad de las semillas
+    let plantilla = if bcfg.template_id > 0 { Template::from_id(bcfg.template_id) } else { None };
+    let seeds: Vec<Rule> = (0..24)
         .map(|i| {
-            let t = if bcfg.template_id > 0 {
-                Template::from_id(bcfg.template_id).unwrap_or(templates[i % 3])
-            } else {
-                templates[i % 3]
-            };
-            (t, direction_seed(i), mutate(t.default_params(), 0.35, i as u64))
+            let semilla = if i % 2 == 0 { plantilla } else { None };
+            random_rule(direction_seed(i), 1000 + i as u64, semilla)
         })
         .collect();
 
-    let mut current_gen: Vec<(Template, Direction, [f64; 3])> = seeds;
+    let mut current_gen: Vec<Rule> = seeds;
 
     // contador de rechazos por filtro: al final se dice cual esta bloqueando
     let rechazos: Vec<std::sync::atomic::AtomicU32> =
@@ -199,8 +312,8 @@ pub fn build(
 
         let evaluated: Vec<GenStrat> = current_gen
             .par_iter()
-            .map(|(t, dir, p)| {
-                let r = backtest::run_dir(search_bars, *t, *p, cfg, *dir);
+            .map(|rule| {
+                let r = backtest::run_rule(search_bars, rule, cfg).unwrap_or_default();
                 let filter_results = robust::filter_report(&r.metrics, &bcfg.filters);
                 for (idx, result) in filter_results.iter().enumerate() {
                     if result["ok"] == false {
@@ -212,10 +325,8 @@ pub fn build(
                     rechazos_min_trades.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 GenStrat {
-                    tmpl: *t,
-                    params: *p,
-                    direction: *dir,
-                    name: format!("{} {} · {}", t.label(), gen_label(*t, p), dir.label_es()),
+                    name: rule.summary_name(),
+                    rule: rule.clone(),
                     result: r,
                     robust: Robustness::default(),
                 }
@@ -237,13 +348,14 @@ pub fn build(
         pasaron_filtros += batch.len() as u32;
         elites.extend(evaluated);
         elites.sort_by(|a, b| {
-            let (a_passed, a_proximity, a_pf) = base_filter_rank(a, bcfg);
-            let (b_passed, b_proximity, b_pf) = base_filter_rank(b, bcfg);
+            let (a_passed, a_proximity, a_pf, a_simple) = base_filter_rank(a, bcfg);
+            let (b_passed, b_proximity, b_pf, b_simple) = base_filter_rank(b, bcfg);
             b_passed.cmp(&a_passed)
                 .then_with(|| b_proximity.partial_cmp(&a_proximity).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b_pf.partial_cmp(&a_pf).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b_simple.partial_cmp(&a_simple).unwrap_or(std::cmp::Ordering::Equal))
         });
-        elites.dedup_by(|a, b| a.tmpl == b.tmpl && a.direction == b.direction && a.params == b.params);
+        elites.dedup_by(|a, b| a.rule == b.rule);
         elites.truncate(24);
         iterations_left -= current_gen.len() as i64;
         passed.extend(batch.into_iter()
@@ -285,13 +397,13 @@ pub fn build(
         passed = passed
             .into_par_iter()
             .map(|mut s| {
-                s.robust = robust::full(bars, s.tmpl, s.params, cfg, s.direction);
+                s.robust = robust::full_rule(bars, &s.rule, cfg);
                 if !bcfg.monte_carlo {
                     s.robust.fallos.push("Monte Carlo integrado desactivado".into());
                     s.robust.calificado = false;
                 }
                 if s.robust.calificado {
-                    s.result = backtest::run_dir(bars, s.tmpl, s.params, cfg, s.direction);
+                    s.result = backtest::run_rule(bars, &s.rule, cfg).unwrap_or_default();
                 }
                 s
             })
@@ -322,6 +434,7 @@ pub fn build(
         ));
         passed.sort_by(|a, b| {
             b.robust.score.partial_cmp(&a.robust.score).unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.rule.conditions.len().cmp(&b.rule.conditions.len()))
         });
     } else {
         // orden: mejor PF primero
@@ -386,14 +499,6 @@ pub fn build(
     }
 
     BuildOutcome { strategies: passed, summary: summary.join("\n") }
-}
-
-fn gen_label(t: Template, p: &[f64; 3]) -> String {
-    match t {
-        Template::MaCross => format!("{}·{}", p[0], p[1]),
-        Template::RsiReversion => format!("{}·{}", p[0], p[1]),
-        Template::AtrBreakout => format!("{}·{}", p[0], p[1]),
-    }
 }
 
 /// mutación gaussiana determinística por seed (mismo seed → mismos params)
@@ -465,8 +570,7 @@ mod tests {
         // mismo equilibrio de supervivientes y mismos params en el mismo orden
         assert_eq!(r1.strategies.len(), r2.strategies.len(), "mismo nº de pasadas");
         for (a, b) in r1.strategies.iter().zip(r2.strategies.iter()) {
-            assert_eq!(a.params, b.params, "params idénticos");
-            assert_eq!(a.tmpl, b.tmpl);
+            assert_eq!(a.rule, b.rule, "reglas idénticas");
             assert_eq!(a.result.metrics.profit_factor, b.result.metrics.profit_factor);
         }
     }
@@ -539,9 +643,7 @@ mod tests {
     #[test]
     fn la_busqueda_sigue_explorando_desde_las_mejores_candidatas_no_calificadas() {
         let elite = GenStrat {
-            tmpl: Template::MaCross,
-            params: [8.0, 22.0, 0.0],
-            direction: Direction::Long,
+            rule: Rule::from_template(Template::MaCross, [8.0, 22.0, 0.0], Direction::Long),
             name: "elite".into(),
             result: BacktestOutput {
                 metrics: Metrics { profit_factor: 1.15, n_trades: 250, ..Default::default() },
@@ -558,19 +660,19 @@ mod tests {
         assert!(base_filter_rank(&elite, &bcfg).0 < 2);
         let next = next_generation(0, 1, &[], &[elite]);
 
-        assert_eq!(next[1], (Template::MaCross, Direction::Long, mutate([8.0, 22.0, 0.0], 0.18, 1)));
-        assert_eq!(next[0], (Template::MaCross, Direction::Long, mutate(Template::MaCross.default_params(), 0.18, 0)));
-        assert_eq!(next[2], (Template::MaCross, Direction::Long, mutate(Template::MaCross.default_params(), 0.18, 2)));
-        // la población explora venta: hay semillas short y la mutación gira alguna
-        assert!(next.iter().any(|(_, d, _)| *d == Direction::Short));
+        // el hijo impar muta desde la élite; los pares exploran reglas nuevas
+        assert_eq!(next[1], mutate_rule(
+            &Rule::from_template(Template::MaCross, [8.0, 22.0, 0.0], Direction::Long), 1));
+        // la población explora venta y nunca pasa de 3 condiciones
+        assert!(next.iter().any(|r| r.direction == Direction::Short));
+        assert!(next.iter().all(|r| (1..=MAX_ENTRY_CONDITIONS).contains(&r.conditions.len())
+            && r.validate().is_ok()));
     }
 
     #[test]
     fn las_elites_priorizan_candidatos_mas_cercanos_a_los_filtros() {
         let candidate = |profit_factor| GenStrat {
-            tmpl: Template::MaCross,
-            params: [10.0, 30.0, 0.0],
-            direction: Direction::Long,
+            rule: Rule::from_template(Template::MaCross, [10.0, 30.0, 0.0], Direction::Long),
             name: "candidate".into(),
             result: BacktestOutput {
                 metrics: Metrics { profit_factor, n_trades: 300, ..Default::default() },
@@ -641,6 +743,38 @@ mod tests {
                 w[0].result.metrics.profit_factor >= w[1].result.metrics.profit_factor,
                 "orden por PF roto"
             );
+        }
+    }
+
+    #[test]
+    fn el_generador_nunca_produce_mas_de_3_ni_0_condiciones() {
+        // población amplia: reglas aleatorias y mutaciones encadenadas
+        for seed in 0..500u64 {
+            let dir = direction_seed(seed as usize);
+            let plantilla = [None, Some(Template::MaCross),
+                Some(Template::RsiReversion), Some(Template::AtrBreakout)][seed as usize % 4];
+            let mut rule = random_rule(dir, seed + 1, plantilla);
+            for paso in 0..10u64 {
+                assert!((1..=MAX_ENTRY_CONDITIONS).contains(&rule.conditions.len()),
+                    "seed {seed} paso {paso}: {} condiciones", rule.conditions.len());
+                rule.validate().unwrap();
+                rule = mutate_rule(&rule, seed * 31 + paso);
+            }
+        }
+        // y lo que sale de una búsqueda completa también cumple
+        let bars = serie(800);
+        let mut bcfg = BuildConfig::default();
+        bcfg.n_target = 6;
+        bcfg.n_iterations = 600;
+        bcfg.template_id = 0;
+        bcfg.por_robustez = false;
+        bcfg.filters = vec![MetricFilter::new("profitFactor", ">=", 0.5)];
+        bcfg.min_trades = 1;
+        let out = build(&bars, &EngineCfg::default(), &bcfg, &SilentReporter);
+        for s in &out.strategies {
+            assert!((1..=MAX_ENTRY_CONDITIONS).contains(&s.rule.conditions.len()));
+            s.rule.validate().unwrap();
+            assert!(s.name.contains(s.rule.direction.label_es()), "nombre: {}", s.name);
         }
     }
 

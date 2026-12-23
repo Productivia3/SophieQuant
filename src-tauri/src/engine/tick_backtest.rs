@@ -39,12 +39,11 @@
 //! La hora es la del servidor tal cual viene en los ticks, sin convertir
 //! zona horaria (decisión D10 pendiente), igual que en el importador.
 
-use std::collections::VecDeque;
-
 use serde::Serialize;
 
 use super::backtest;
 use super::metrics;
+use super::rule::{evaluate_rule, Condition, ExitManagement, Rule, RuleEvaluator};
 use super::rules::{Signal, Template};
 use super::ticks::{Tick, TickBarAggregator};
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade};
@@ -78,222 +77,9 @@ pub struct TickBacktestOutput {
     pub bars: Vec<Bar>,
 }
 
-// ── Señales incrementales ─────────────────────────────────────────────
-//
-// Las plantillas de rules.rs evalúan la serie completa de velas de golpe.
-// Aquí las velas llegan de una en una cerradas desde los ticks, así que el
-// evaluador mantiene el estado de cada indicador (EMA, SMA, RSI, ATR y la
-// ventana de ruptura) y da la señal de la vela que acaba de cerrar. Es la
-// misma matemática que indicators.rs/rules.rs; un test de equivalencia
-// comprueba que ambas vías dan las mismas señales en las tres plantillas
-// y las dos direcciones, para que no se desincronicen en silencio.
-
-struct SignalEngine {
-    tmpl: Template,
-    params: [f64; 3],
-    dir: Direction,
-    i: usize, // índice de la próxima vela
-    closes: VecDeque<f64>,
-    // EMA rápida (MaCross)
-    ema_fast: f64,
-    ema_seed_sum: f64,
-    prev_fast: f64,
-    // SMA lenta (MaCross): suma de la ventana
-    sma_sum: f64,
-    prev_slow: f64,
-    // RSI (RsiReversion)
-    rsi_avg_gain: f64,
-    rsi_avg_loss: f64,
-    rsi_seed_gain: f64,
-    rsi_seed_loss: f64,
-    prev_rsi: f64,
-    // ATR(14) para stop/objetivo/trailing, igual que en barras
-    atr: f64,
-    atr_seed_sum: f64,
-    prev_bar: Option<Bar>,
-}
-
-impl SignalEngine {
-    fn new(tmpl: Template, params: [f64; 3], dir: Direction) -> Self {
-        Self {
-            tmpl,
-            params,
-            dir,
-            i: 0,
-            closes: VecDeque::new(),
-            ema_fast: f64::NAN,
-            ema_seed_sum: 0.0,
-            prev_fast: f64::NAN,
-            sma_sum: 0.0,
-            prev_slow: f64::NAN,
-            rsi_avg_gain: 0.0,
-            rsi_avg_loss: 0.0,
-            rsi_seed_gain: 0.0,
-            rsi_seed_loss: 0.0,
-            prev_rsi: f64::NAN,
-            atr: f64::NAN,
-            atr_seed_sum: 0.0,
-            prev_bar: None,
-        }
-    }
-
-    /// Alimenta una vela cerrada y devuelve (señal de esa vela, ATR vigente).
-    fn push(&mut self, bar: &Bar) -> (Signal, f64) {
-        let i = self.i;
-        self.i += 1;
-        let close = bar.close;
-
-        // ventana de cierres: basta el mayor periodo que use la plantilla
-        let ventana = match self.tmpl {
-            Template::MaCross => (self.params[1].max(3.0) as usize).max(self.params[0].max(2.0) as usize),
-            Template::RsiReversion => self.params[0].max(2.0) as usize + 1,
-            Template::AtrBreakout => self.params[0].max(5.0) as usize + 1,
-        };
-        // para la ruptura hacen falta los `lookback` cierres anteriores a i
-        let prev_closes: Vec<f64> = self.closes.iter().copied().collect();
-
-        // ── indicadores de esta vela ──
-        let fast_period = self.params[0].max(2.0) as usize;
-        let fast = if i + 1 < fast_period {
-            self.ema_seed_sum += close;
-            f64::NAN
-        } else if i + 1 == fast_period {
-            self.ema_seed_sum += close;
-            self.ema_fast = self.ema_seed_sum / fast_period as f64;
-            self.ema_fast
-        } else {
-            let k = 2.0 / (fast_period as f64 + 1.0);
-            self.ema_fast = close * k + self.ema_fast * (1.0 - k);
-            self.ema_fast
-        };
-
-        let slow_period = self.params[1].max(3.0) as usize;
-        self.sma_sum += close;
-        if self.closes.len() >= slow_period {
-            // el cierre que sale de la ventana es el de hace slow_period velas
-            if let Some(sale) = prev_closes.get(prev_closes.len().wrapping_sub(slow_period)) {
-                if prev_closes.len() >= slow_period {
-                    self.sma_sum -= *sale;
-                }
-            }
-        }
-        let slow = if i + 1 >= slow_period {
-            self.sma_sum / slow_period as f64
-        } else {
-            f64::NAN
-        };
-
-        let rsi_period = self.params[0].max(2.0) as usize;
-        let rsi = if i == 0 {
-            f64::NAN
-        } else {
-            let d = close - prev_closes[prev_closes.len() - 1];
-            if i <= rsi_period {
-                if d > 0.0 { self.rsi_seed_gain += d } else { self.rsi_seed_loss -= d }
-                if i == rsi_period {
-                    self.rsi_avg_gain = self.rsi_seed_gain / rsi_period as f64;
-                    self.rsi_avg_loss = self.rsi_seed_loss / rsi_period as f64;
-                    rsi_value(self.rsi_avg_gain, self.rsi_avg_loss)
-                } else {
-                    f64::NAN
-                }
-            } else {
-                let p = rsi_period as f64;
-                self.rsi_avg_gain = (self.rsi_avg_gain * (p - 1.0) + d.max(0.0)) / p;
-                self.rsi_avg_loss = (self.rsi_avg_loss * (p - 1.0) + (-d).max(0.0)) / p;
-                rsi_value(self.rsi_avg_gain, self.rsi_avg_loss)
-            }
-        };
-
-        // ATR(14) Wilder, como indicators::atr
-        if let Some(prev) = self.prev_bar {
-            let tr = (bar.high - bar.low)
-                .max((bar.high - prev.close).abs())
-                .max((bar.low - prev.close).abs());
-            if i <= 14 {
-                self.atr_seed_sum += tr;
-                if i == 14 {
-                    self.atr = self.atr_seed_sum / 14.0;
-                }
-            } else {
-                self.atr = (self.atr * 13.0 + tr) / 14.0;
-            }
-        }
-        self.prev_bar = Some(*bar);
-
-        // ── señal en largo, definición original de cada plantilla ──
-        let base = match self.tmpl {
-            Template::MaCross => {
-                if i >= 1 && !fast.is_nan() && !slow.is_nan()
-                    && !self.prev_fast.is_nan() && !self.prev_slow.is_nan()
-                {
-                    if self.prev_fast <= self.prev_slow && fast > slow {
-                        Signal::EnterLong
-                    } else if self.prev_fast >= self.prev_slow && fast < slow {
-                        Signal::ExitLong
-                    } else {
-                        Signal::None
-                    }
-                } else {
-                    Signal::None
-                }
-            }
-            Template::RsiReversion => {
-                if i >= 1 && !self.prev_rsi.is_nan() && !rsi.is_nan() {
-                    if self.prev_rsi >= self.params[1] && rsi < self.params[1] {
-                        Signal::EnterLong
-                    } else if self.prev_rsi <= self.params[2] && rsi > self.params[2] {
-                        Signal::ExitLong
-                    } else {
-                        Signal::None
-                    }
-                } else {
-                    Signal::None
-                }
-            }
-            Template::AtrBreakout => {
-                let lookback = self.params[0].max(5.0) as usize;
-                if i >= lookback && prev_closes.len() >= lookback {
-                    let ventana_prev = &prev_closes[prev_closes.len() - lookback..];
-                    let hh = ventana_prev.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    if close > hh {
-                        Signal::EnterLong
-                    } else if i > 1 {
-                        let ll = ventana_prev.iter().copied().fold(f64::INFINITY, f64::min);
-                        if close < ll { Signal::ExitLong } else { Signal::None }
-                    } else {
-                        Signal::None
-                    }
-                } else {
-                    Signal::None
-                }
-            }
-        };
-
-        self.prev_fast = fast;
-        self.prev_slow = slow;
-        self.prev_rsi = rsi;
-        self.closes.push_back(close);
-        while self.closes.len() > ventana.max(slow_period) {
-            self.closes.pop_front();
-        }
-
-        let signal = match self.dir {
-            Direction::Long => base,
-            Direction::Short => match base {
-                Signal::EnterLong => Signal::ExitShort,
-                Signal::ExitLong => Signal::EnterShort,
-                other => other,
-            },
-        };
-        (signal, self.atr)
-    }
-}
-
-fn rsi_value(avg_gain: f64, avg_loss: f64) -> f64 {
-    // misma fórmula que indicators::rsi, incluido el caso sin pérdidas
-    100.0 - 100.0 / (1.0 + if avg_loss == 0.0 { f64::INFINITY } else { avg_gain / avg_loss })
-}
+// Las señales salen del evaluador incremental de la regla común
+// (engine/rule.rs), el mismo que usa el backtest en barras: una sola
+// definición de cada condición, sin desincronización posible entre vías.
 
 // ── Motor tick ────────────────────────────────────────────────────────
 
@@ -315,7 +101,7 @@ struct Position {
 pub struct TickBacktester {
     cfg: EngineCfg,
     aggregator: TickBarAggregator,
-    signals: Option<SignalEngine>,
+    signals: Option<RuleEvaluator>,
     collect_bars: bool,
     bars: Vec<Bar>,
     pending: Option<(Signal, f64)>, // señal de vela cerrada + ATR vigente
@@ -328,18 +114,21 @@ pub struct TickBacktester {
 }
 
 impl TickBacktester {
-    /// Corrida de una estrategia: señales de su plantilla y dirección.
-    pub fn new(
+    /// Corrida de una estrategia: señales de su regla común (H5). La
+    /// gestión de salida de la regla manda sobre la configuración.
+    pub fn new_rule(
         timeframe: &str,
-        tmpl: Template,
-        params: [f64; 3],
+        rule: &Rule,
         cfg: &EngineCfg,
-        dir: Direction,
     ) -> Result<Self, String> {
+        let mut cfg = cfg.clone();
+        cfg.sl_atr_mult = rule.exit.sl_atr_mult;
+        cfg.tp_atr_mult = rule.exit.tp_atr_mult;
+        cfg.trailing_atr_mult = rule.exit.trailing_atr_mult;
         Ok(Self {
-            cfg: cfg.clone(),
+            cfg,
             aggregator: TickBarAggregator::new(timeframe)?,
-            signals: Some(SignalEngine::new(tmpl, params, dir)),
+            signals: Some(RuleEvaluator::new(rule.clone())?),
             collect_bars: false,
             bars: Vec::new(),
             pending: None,
@@ -350,6 +139,24 @@ impl TickBacktester {
             date_from_ms: 0,
             date_to_ms: 0,
         })
+    }
+
+    /// Corrida de una plantilla histórica: equivale a su regla de una
+    /// condición con la gestión de salida de la configuración.
+    pub fn new(
+        timeframe: &str,
+        tmpl: Template,
+        params: [f64; 3],
+        cfg: &EngineCfg,
+        dir: Direction,
+    ) -> Result<Self, String> {
+        let mut rule = Rule::from_template(tmpl, params, dir);
+        rule.exit = ExitManagement {
+            sl_atr_mult: cfg.sl_atr_mult,
+            tp_atr_mult: cfg.tp_atr_mult,
+            trailing_atr_mult: cfg.trailing_atr_mult,
+        };
+        Self::new_rule(timeframe, &rule, cfg)
     }
 
     /// Corrida con señales inyectadas a mano (`queue_signal`): para tests
@@ -624,6 +431,22 @@ pub fn run_ticks<I: Iterator<Item = Tick>>(
     Ok(engine.finish())
 }
 
+/// Corrida completa de una regla común sobre un iterador de ticks.
+pub fn run_ticks_rule<I: Iterator<Item = Tick>>(
+    ticks: I,
+    timeframe: &str,
+    rule: &Rule,
+    cfg: &EngineCfg,
+    collect_bars: bool,
+) -> Result<TickBacktestOutput, String> {
+    let mut engine = TickBacktester::new_rule(timeframe, rule, cfg)?
+        .collect_bars(collect_bars);
+    for tick in ticks {
+        engine.push_tick(&tick);
+    }
+    Ok(engine.finish())
+}
+
 // ── Comparación barras vs ticks ───────────────────────────────────────
 
 /// Resumen comparable de una corrida (barras o ticks).
@@ -694,17 +517,14 @@ pub fn compare_bars_ticks(
     }
 }
 
-/// Comparación completa: corre en barras sobre las velas agregadas desde
-/// los propios ticks (mismo periodo y mismos precios) y la contrasta con
-/// la corrida sobre ticks ya hecha.
-pub fn compare_with_bars(
+/// Comparación completa para una regla común.
+pub fn compare_with_bars_rule(
     tick_output: &TickBacktestOutput,
-    tmpl: Template,
-    params: [f64; 3],
+    rule: &Rule,
     cfg: &EngineCfg,
-    dir: Direction,
 ) -> ComparacionBarrasTicks {
-    let barras = backtest::run_dir(&tick_output.bars, tmpl, params, cfg, dir);
+    let barras = backtest::run_rule(&tick_output.bars, rule, cfg)
+        .unwrap_or_default();
     compare_bars_ticks(&barras, &tick_output.output)
 }
 
@@ -759,7 +579,7 @@ mod tests {
         assert!((t.open_price - 1.1002).abs() < 1e-9, "entrada al ask {}", t.open_price);
         assert!((t.stop_loss.unwrap() - 1.0982).abs() < 1e-9);
         assert!((t.take_profit.unwrap() - 1.1032).abs() < 1e-9);
-        assert!((t.close_price - 1.1030).abs() < 1e-9, "salida al bid {}", t.close_price);
+        assert!((t.close_price - 1.1030).abs() < 1e-9, "salida al bid {} en {} (entrada {})", t.close_price, t.close_time_ms, t.open_time_ms);
         assert!((t.profit - 28.00).abs() < 1e-6, "P&L {}", t.profit);
         assert_eq!(t.open_time_ms, T0 + 10_000);
         assert_eq!(t.close_time_ms, T0 + 30_000);
@@ -927,13 +747,70 @@ mod tests {
         ] {
             for dir in [Direction::Long, Direction::Short] {
                 let esperado = evaluate_dir(tmpl, params, &bars, &cfg, dir);
-                let mut engine = SignalEngine::new(tmpl, params, dir);
+                let mut engine = RuleEvaluator::new(
+                    Rule::from_template(tmpl, params, dir)).unwrap();
                 let obtenido: Vec<Signal> = bars.iter().map(|b| engine.push(b).0).collect();
                 assert_eq!(obtenido, esperado, "{tmpl:?} {dir:?}");
                 assert!(esperado.iter().any(|s| *s != Signal::None),
                     "{tmpl:?} {dir:?} debería generar alguna señal en la serie");
             }
         }
+    }
+
+    #[test]
+    fn regla_de_3_condiciones_en_ticks_con_pnl_a_mano() {
+        // La misma idea que el test en barras de rule.rs, sobre ticks:
+        // velas h1 planas en 1,1000; la 55 cierra en 1,1010 y las 3
+        // condiciones dan compra. En ticks la señal se ejecuta en el
+        // primer tick tras el cierre: apertura de la 56, ask 1,1022.
+        // La 57 cierra en 1,0990 (salida por señal) y se sale en el primer
+        // tick de la 58, bid 1,1030.
+        // P&L = (1,1030 - 1,1022) x 10 000 = 8,00.
+        let mut rule = Rule::new(Direction::Long, vec![
+            Condition::PriceVsEma { period: 2 },
+            Condition::PriceVsSma { period: 3 },
+            Condition::Breakout { lookback: 5 },
+        ]).unwrap();
+        rule.exit = ExitManagement { sl_atr_mult: 20.0, tp_atr_mult: 0.0, trailing_atr_mult: 0.0 };
+        let mut ticks: Vec<Tick> = Vec::new();
+        for hora in 0..60i64 {
+            let (apertura, cierre) = match hora {
+                55 => (1.1000, 1.1010),
+                56 => (1.1020, 1.1020),
+                57 => (1.1030, 1.0990),
+                58 => (1.1030, 1.1030),
+                _ => (1.1000, 1.1000),
+            };
+            // ticks intermedios con rango para que el ATR no sea cero y
+            // el stop de 20 ATR no interfiera con la salida por señal
+            for (min, bid) in [(0i64, apertura), (30, apertura + 0.001),
+                               (45, apertura - 0.001), (59, cierre)] {
+                ticks.push(Tick {
+                    time_ms: T0 + hora * 3_600_000 + min * 60_000,
+                    bid,
+                    ask: bid + 0.0002,
+                    bid_changed: true,
+                    ask_changed: true,
+                    flags: Some(6),
+                });
+            }
+        }
+        let out = run_ticks_rule(ticks.into_iter(), "h1", &rule, &cfg_h4(), true).unwrap();
+        assert_eq!(out.output.trades.len(), 1, "una operación: {:?}", out.output.trades);
+        let t = &out.output.trades[0];
+        assert!((t.open_price - 1.1022).abs() < 1e-9, "entrada al ask {}", t.open_price);
+        assert!((t.close_price - 1.1030).abs() < 1e-9, "salida al bid {} en {} (entrada {})", t.close_price, t.close_time_ms, t.open_time_ms);
+        assert!((t.profit - 8.00).abs() < 1e-6, "P&L {}", t.profit);
+        assert_eq!(t.exit_reason, ExitReason::Signal);
+        // y las señales incrementales de la regla combinada son las mismas
+        // que evaluar la serie de velas de una vez (barras y ticks comparten
+        // evaluador, sin mirar el futuro)
+        let esperado = evaluate_rule(&rule, &out.bars).unwrap();
+        let mut engine = RuleEvaluator::new(rule.clone()).unwrap();
+        let obtenido: Vec<Signal> = out.bars.iter().map(|b| engine.push(b).0).collect();
+        assert_eq!(obtenido, esperado);
+        assert!(esperado.iter().any(|s| *s == Signal::EnterLong));
+        assert!(esperado.iter().any(|s| *s == Signal::ExitLong));
     }
 
     #[test]

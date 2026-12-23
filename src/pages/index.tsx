@@ -120,7 +120,7 @@ export function S01Dashboard() {
           {!builds ? <TableSkeleton /> : builds.length === 0 ? (
             <EmptyState
               title="Aún no hay generaciones"
-              hint="Configura tu primera generación: símbolo, datos, plantilla y filtros. El motor genera y filtra automáticamente."
+              hint="Configura tu primera generación: símbolo, datos, condición semilla y filtros. El motor genera y filtra automáticamente."
               action={<Button variant="primary" onClick={() => navigate('/build/new')}>Empezar una generación</Button>}
             />
           ) : (
@@ -259,13 +259,19 @@ export function S02BuildConfig() {
 
         {hasData && (
           <>
-            <Section title="Plantilla y volumen">
-              <Row label="Plantilla base">
+            <Section title="Búsqueda y volumen">
+              <Row label="Condición semilla">
                 <select className={selectCls} value={form.templateId}
-                  onChange={e => setForm({ ...form, templateId: +e.target.value })} aria-label="Plantilla">
+                  onChange={e => setForm({ ...form, templateId: +e.target.value })} aria-label="Condición semilla">
                   {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </Row>
+              <p className="text-xs text-muted">
+                La búsqueda explora todo el catálogo (8 indicadores y 11 patrones de velas,
+                en compra y en venta) combinando como máximo 3 condiciones de entrada por
+                estrategia. La condición semilla solo orienta parte de las candidatas; no
+                encierra la búsqueda en una plantilla.
+              </p>
               <Row label="Estrategias objetivo">
                 <input type="number" min={10} max={2000} className={inputCls} aria-label="Estrategias objetivo"
                   value={form.nTarget} onChange={e => setForm({ ...form, nTarget: Math.max(10, +e.target.value) })} />
@@ -784,6 +790,34 @@ export function S05Strategy() {
                 : 'Compra esperando que el precio suba: stop debajo de la entrada y objetivo encima.'}
             </span>
           </p>
+          <section className="rounded-md border border-border bg-surface p-3">
+            <h2 className="mb-1 text-sm font-semibold text-muted">
+              Condiciones de entrada: {s.rule?.nConditions ?? 1} de 3
+            </h2>
+            {s.rule?.error ? (
+              <p className="text-xs text-danger" role="alert">{s.rule.error}</p>
+            ) : (
+              <>
+                <ul className="list-disc space-y-1 pl-5 text-sm">
+                  {(s.rule?.conditions ?? []).map(c => (
+                    <li key={`${c.kind}-${c.label}`}>
+                      <b>{c.label}</b>
+                      {c.description && <span className="text-muted"> — {c.description}</span>}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-muted">
+                  Se entra cuando todas las condiciones están activas y alguna da su señal en
+                  la vela cerrada. El máximo es 3 a propósito: con más condiciones la estrategia
+                  se ajusta demasiado al pasado (overfitting) y opera muy pocas veces. El stop,
+                  el objetivo y el trailing no cuentan en ese máximo
+                  {s.rule?.exit
+                    ? ` (ahora: stop ${s.rule.exit.slAtrMult} ATR, objetivo ${s.rule.exit.tpAtrMult > 0 ? `${s.rule.exit.tpAtrMult} ATR` : 'sin objetivo'}, trailing ${s.rule.exit.trailingAtrMult > 0 ? `${s.rule.exit.trailingAtrMult} ATR` : 'apagado'})`
+                    : ''}.
+                </p>
+              </>
+            )}
+          </section>
           <StatRow>
             <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} />
             <StatCard label="Profit factor" value={m?.profitFactor ?? 0} tone={(m?.profitFactor ?? 0) >= 1.3 ? 'pass' : 'fail'} />

@@ -43,14 +43,14 @@ la evidencia.
 | R2.5 | Coincidencia de operaciones/dirección/timestamps/SL/TP | Tests de regresión contra fixture de referencia | Strategy Tester «ticks reales» | Bloqueado por R0.6 |
 | R2.6 | Tolerancias cuantificadas y aprobadas | Tests de tolerancias calibradas | Revisar informe y aprobar límites | Bloqueado por R2.5 |
 | R2.7 | Fórmulas y métricas alineadas con MT5 | Fixtures por métrica | Informe de referencia de MT5 | Bloqueado por R0.6 |
-| R3.1 | Representación común de reglas | Tests de serialización/roundtrip | Crear, guardar, editar y exportar regla | Pendiente |
-| R3.2 | Bloques AND/OR de entrada/salida/dirección | Tests de reglas válidas e inválidas | Constructor visual en Tauri | Pendiente |
-| R3.3 | SMA, EMA, RSI, ATR, MACD y CCI | Fixtures numéricos/warm-up/no-lookahead por indicador | Selección y resultados en UI | Parcial: validar inventario actual |
-| R3.4 | Catálogo de 11 patrones de velas acordados | Fixtures positivos/negativos por patrón | Ver señal/parámetros en UI | Pendiente |
-| R3.5 | Señales, SL/TP y trailing seleccionables | Contratos de cada combinación soportada | Flujo completo de creación | Pendiente |
+| R3.1 | Representación común de reglas | Tests de serialización/roundtrip | Crear, guardar, editar y exportar regla | Parcial: regla común en generador/editor/barras/ticks/robustez/export, validación única >3 y equivalencia de plantillas con tests (2026-12-23); falta prueba manual en Windows |
+| R3.2 | Bloques AND/OR de entrada/salida/dirección | Tests de reglas válidas e inválidas | Constructor visual en Tauri | Parcial: combinación AND con estado y editor de lista con contador N de 3; sin bloques OR anidados ni constructor visual |
+| R3.3 | SMA, EMA, RSI, ATR, MACD y CCI | Fixtures numéricos/warm-up/no-lookahead por indicador | Selección y resultados en UI | Parcial: MACD y CCI nuevos con fixtures de calentamiento/valores; SMA/EMA/RSI/ATR ya existían |
+| R3.4 | Catálogo de 11 patrones de velas acordados | Fixtures positivos/negativos por patrón | Ver señal/parámetros en UI | Parcial: los 11 con criterios OHLC, fixtures positivos/negativos y no-lookahead; falta revisión visual en Windows |
+| R3.5 | Señales, SL/TP y trailing seleccionables | Contratos de cada combinación soportada | Flujo completo de creación | Parcial: salida en la regla y editor, fuera del conteo de 3; export MQL5 con las 3 condiciones |
 | R3.6 | Motor independiente de símbolo/TF y método elegido | Matriz de integración método × dirección × TF | Runs representativos en Tauri | Pendiente |
-| R3.7 | Edición individual con recálculo e invalidación | Test de persistencia y caché/veredicto | Editar y reabrir estrategia | Parcial: editor existe; paridad MT5 pendiente |
-| R3.8 | Búsqueda reproducible con semilla, progreso y descarte | Tests deterministas, presupuesto y filtros | Pausa/cancelación/resumen Tauri | Parcial |
+| R3.7 | Edición individual con recálculo e invalidación | Test de persistencia y caché/veredicto | Editar y reabrir estrategia | Parcial: editor de condiciones con recálculo e invalidación de robustez; sin copia de prueba |
+| R3.8 | Búsqueda reproducible con semilla, progreso y descarte | Tests deterministas, presupuesto y filtros | Pausa/cancelación/resumen Tauri | Parcial: búsqueda determinista sobre catálogo completo, mínimo de operaciones y preferencia por menos condiciones; semilla/diagnóstico en UI pendientes |
 | R3.9 | Rendimiento y límites para dataset objetivo | Benchmark reproducible y umbral publicado | Windows, 43k barras y ticks | Pendiente |
 | R4.1 | IS/OOS/holdout aislados de selección | Tests anti-leakage | Revisar segmentos en informes | Pendiente |
 | R4.2 | WFE, MC, SPP y perfil con evidencia reproducible | Tests de fórmula/semilla/errores | Revisión Tauri con trades reales | Parcial: suite Rust existente; calibración pendiente |

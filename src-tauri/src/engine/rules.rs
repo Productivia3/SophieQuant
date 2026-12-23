@@ -24,13 +24,6 @@ impl Template {
             _ => None,
         }
     }
-    pub fn label(&self) -> &'static str {
-        match self {
-            Template::MaCross => "Cruce de medias",
-            Template::RsiReversion => "Reversión osciladora",
-            Template::AtrBreakout => "Ruptura con filtro de tendencia",
-        }
-    }
     pub fn default_params(&self) -> [f64; 3] {
         match self {
             Template::MaCross => [20.0, 50.0, 0.0],

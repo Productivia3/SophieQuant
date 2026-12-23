@@ -11,7 +11,7 @@
 use serde_json::{json, Value};
 
 use super::ops::{self, StrategyCore};
-use super::types::EngineCfg;
+use super::types::{Direction, EngineCfg};
 
 /// Fracción in-sample del dataset. Debe coincidir con el corte de
 /// `ops::wfe_of` (60 % in-sample / 40 % out-of-sample).
@@ -60,11 +60,11 @@ pub fn for_strategy(core: &StrategyCore, cfg: &EngineCfg, searched_on_is: bool) 
     let walk_forward = if !searched_on_is {
         pending("no consta que los parámetros se buscaran solo en el tramo IS; ejecuta el Constructor estricto")
     } else {
-        let oos_trades = ops::wfe_oos_trade_count(&core.bars, core.template, core.params, cfg, core.direction);
+        let oos_trades = ops::wfe_oos_trade_count_rule(&core.bars, &core.effective_rule(cfg), cfg);
         if oos_trades < MIN_OOS_TRADES {
             pending(format!("muestra OOS insuficiente: {oos_trades}/{MIN_OOS_TRADES} operaciones"))
         } else {
-            let wfe = ops::wfe_of(&core.bars, core.template, core.params, cfg, core.direction);
+            let wfe = ops::wfe_of_rule(&core.bars, &core.effective_rule(cfg), cfg);
             if wfe >= WFE_PASS {
                 check("pass", format!("WFE {wfe:.1} % · umbral {WFE_PASS:.0} % · {oos_trades} trades OOS"), Some(wfe))
             } else if wfe >= WFE_WARN {
@@ -185,14 +185,7 @@ mod tests {
     }
 
     fn core_con_datos() -> StrategyCore {
-        StrategyCore {
-            id: 1,
-            name: "test".into(),
-            template: Template::MaCross,
-            params: [20.0, 50.0, 0.0],
-            direction: crate::engine::types::Direction::Long,
-            bars: serie(600),
-        }
+        StrategyCore::from_template(1, "test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie(600))
     }
 
     #[test]
@@ -227,14 +220,7 @@ mod tests {
 
     #[test]
     fn veredictos_sin_dataset_quedan_pendientes() {
-        let core = StrategyCore {
-            id: 1,
-            name: "sin datos".into(),
-            template: Template::MaCross,
-            params: [20.0, 50.0, 0.0],
-            direction: crate::engine::types::Direction::Long,
-            bars: vec![],
-        };
+        let core = StrategyCore::from_template(1, "sin datos".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, vec![]);
         let v = for_strategy(&core, &EngineCfg::default(), false);
         for k in ["walkForward", "monteCarlo", "spp", "perfil"] {
             assert_eq!(v[k]["estado"], "pending", "falta {k}");

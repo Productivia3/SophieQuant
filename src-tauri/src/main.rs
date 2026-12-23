@@ -68,6 +68,7 @@ fn main() {
             commands::get_strategy_verdicts,
             commands::compute_strategy_verdicts,
             commands::save_strategy_logic,
+            commands::save_strategy_rule,
             commands::list_analysis_runs,
             commands::suggest_portfolio,
             commands::analyze_strategy_risk,

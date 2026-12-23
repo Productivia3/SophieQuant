@@ -8,6 +8,10 @@ import type {
   Direction, StrategyRec, SymbolRec, TemplateRec, BacktestRunRec, WorkstepEvent, Timeframe,
   TickBacktestResult,
 } from './types'
+import {
+  reglaSeed, resumenDesdeRegla, resumenRegla, validarRegla,
+  type RuleRec,
+} from './rule'
 
 // ── seed ───────────────────────────────────────────────────────────
 
@@ -51,6 +55,8 @@ function synthStrategy(id: number, symbolId: number, tf: Timeframe): StrategyRec
     templateId: null, origin: 'builder',
     // el seed mezcla compra y venta para que el banco enseñe ambas
     direction: id % 3 === 0 ? 'short' : 'long',
+    // regla común coherente: 1..3 condiciones del catálogo según la id
+    rule: resumenDesdeRegla(reglaSeed(id, id % 3 === 0 ? 'short' : 'long')),
     logic: { entry: 'placeholder', exit: 'placeholder', blocks: 3 + (id % 5) },
     params: { period: 10 + (id % 20), threshold: +(rnd() * 2).toFixed(2) },
     status: rnd() > 0.95 ? 'dirty' : 'active',
@@ -231,6 +237,7 @@ function normBankRow(r: Record<string, unknown>): StrategyRec {
     multiCharts: [],
     templateId: null,
     direction: (r.direction === 'short' ? 'short' : 'long') as Direction,
+    rule: (r.rule as StrategyRec['rule']) ?? undefined,
     origin: 'builder',
     logic: null,
     params: {},
@@ -651,9 +658,9 @@ export const api = {
     await delay(300)
     const s = db.strategies.find(x => x.id === strategyId)
     return {
-      code: genStubCode(platform, s?.name ?? 'strategy', s?.direction ?? 'long'),
+      code: genStubCode(platform, s?.name ?? 'strategy', s?.direction ?? 'long', s?.rule),
       verificacion: {
-        regla: 'Regla de ejemplo',
+        regla: s?.rule?.summary ?? 'Regla de ejemplo',
         parametros: { p1: 20, p2: 50 },
         supuestos: [
           'Los datos son de BARRAS, no de ticks: dentro de la barra el EA ve un precio que el backtest no ve.',
@@ -941,9 +948,8 @@ export const api = {
   },
 
   /**
-   * Guarda la regla editada y recalcula el backtest sobre el dataset de la
-   * estrategia. El motor solo ejecuta las tres reglas que expone el editor:
-   * no se ofrecen bloques que el motor no sepa evaluar.
+   * Compatibilidad: guarda una plantilla histórica y recalcula. El editor
+   * actual usa saveStrategyRule con la regla común de hasta 3 condiciones.
    */
   async saveStrategyLogic(
     strategyId: number,
@@ -961,6 +967,36 @@ export const api = {
       nombre: strategy.name,
       plantilla: 'vista previa',
       params: { p: params },
+      metrics: strategy.lastRun?.metrics ?? null,
+      equity: strategy.lastRun?.equity ?? [],
+      oosFrac: 0.4,
+      nTrades: strategy.lastRun?.metrics?.nTrades ?? 0,
+      preview: true,
+    }
+  },
+
+  /**
+   * Guarda la regla común editada (1..3 condiciones) y recalcula. La
+   * validación que manda es la del núcleo Rust: más de 3 condiciones se
+   * rechaza igual en generador, editor y exportador.
+   */
+  async saveStrategyRule(strategyId: number, rule: RuleRec): Promise<SavedStrategy> {
+    const error = validarRegla(rule)
+    if (error) throw new Error(error)
+    const r = await realStrict<SavedStrategy>('save_strategy_rule', { strategyId, rule })
+    if (r) return r
+    await delay(500)
+    const strategy = db.strategies.find(s => s.id === strategyId)
+    if (!strategy) throw new Error(`Estrategia ${strategyId} no encontrada`)
+    // vista previa del navegador: se actualiza la regla en pantalla, pero
+    // las métricas no se recalculan sin el motor de escritorio
+    strategy.rule = resumenDesdeRegla(rule)
+    strategy.direction = rule.direction
+    return {
+      strategyId,
+      nombre: strategy.name,
+      plantilla: resumenRegla(rule),
+      params: { p: [] },
       metrics: strategy.lastRun?.metrics ?? null,
       equity: strategy.lastRun?.equity ?? [],
       oosFrac: 0.4,
@@ -1702,8 +1738,12 @@ export interface PortfolioMcResult {
 }
 
 // stub de generación de código (Fase 1: MQL5 real vendrá del Rust core)
-function genStubCode(platform: Platform, name: string, direction: Direction = 'long'): string {
-  const guard = `// SophieQuant export — ${platform.toUpperCase()} (stub de build V1)\n// Estrategia: ${name}\n// Direccion: ${direction === 'short' ? 'Venta' : 'Compra'}\n`
+function genStubCode(platform: Platform, name: string, direction: Direction = 'long',
+  rule?: StrategyRec['rule']): string {
+  const condiciones = rule
+    ? `// Condiciones de entrada: ${rule.nConditions} de 3 (${rule.conditions.map(c => c.label).join(' + ')})\n`
+    : ''
+  const guard = `// SophieQuant export — ${platform.toUpperCase()} (stub de build V1)\n// Estrategia: ${name}\n// Direccion: ${direction === 'short' ? 'Venta' : 'Compra'}\n${condiciones}`
   if (platform === 'mql5') {
     return guard + `
 #property strict

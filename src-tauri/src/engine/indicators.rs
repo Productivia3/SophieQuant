@@ -91,9 +91,108 @@ pub fn lowest(values: &[f64], period: usize, from: usize) -> f64 {
     mn
 }
 
+/// MACD: línea = EMA rápida − EMA lenta; señal = EMA de la línea MACD.
+/// Devuelve (línea, señal, histograma), alineados con las barras y con NaN
+/// durante el calentamiento. La EMA se siembra con la media simple de su
+/// periodo, igual que `ema`: la línea existe desde la barra `slow-1` y la
+/// señal desde `slow+signal-2`.
+pub fn macd(values: &[f64], fast: usize, slow: usize, signal: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = values.len();
+    let mut linea = _nan_vec(n);
+    let mut senal = _nan_vec(n);
+    let mut hist = _nan_vec(n);
+    if fast == 0 || slow == 0 || signal == 0 || fast >= slow || n < slow {
+        return (linea, senal, hist);
+    }
+    let ema_fast = ema(values, fast);
+    let ema_slow = ema(values, slow);
+    for i in 0..n {
+        if !ema_fast[i].is_nan() && !ema_slow[i].is_nan() {
+            linea[i] = ema_fast[i] - ema_slow[i];
+        }
+    }
+    // EMA de la línea MACD sobre sus valores ya definidos, misma siembra.
+    let inicio = slow - 1;
+    if n >= inicio + signal {
+        let k = 2.0 / (signal as f64 + 1.0);
+        let mut avg: f64 = linea[inicio..inicio + signal].iter().sum::<f64>() / signal as f64;
+        senal[inicio + signal - 1] = avg;
+        for i in inicio + signal..n {
+            avg = linea[i] * k + avg * (1.0 - k);
+            senal[i] = avg;
+        }
+    }
+    for i in 0..n {
+        if !linea[i].is_nan() && !senal[i].is_nan() {
+            hist[i] = linea[i] - senal[i];
+        }
+    }
+    (linea, senal, hist)
+}
+
+/// CCI (Commodity Channel Index) sobre el precio típico (H+L+C)/3:
+/// (típico − media del periodo) / (0,015 × desviación media del periodo).
+/// NaN durante el calentamiento y si la desviación media es cero.
+pub fn cci(bars: &[Bar], period: usize) -> Vec<f64> {
+    let n = bars.len();
+    let mut out = _nan_vec(n);
+    if period == 0 || n < period { return out }
+    let tipico: Vec<f64> = bars.iter().map(|b| (b.high + b.low + b.close) / 3.0).collect();
+    for i in period - 1..n {
+        let ventana = &tipico[i + 1 - period..=i];
+        let media = ventana.iter().sum::<f64>() / period as f64;
+        let desviacion = ventana.iter().map(|v| (v - media).abs()).sum::<f64>() / period as f64;
+        if desviacion > 1e-12 {
+            out[i] = (tipico[i] - media) / (0.015 * desviacion);
+        }
+    }
+    out
+}
+
 /// cruces con lookback de 2 barras
 pub fn crosses_above(value: &Vec<f64>, level_fn: &dyn Fn(usize) -> f64, i: usize) -> bool {
     if i < 1 { return false }
     let (a, b, l) = (value[i], value[i - 1], level_fn(i - 1));
     !(a.is_nan() || b.is_nan() || l.is_nan()) && b <= l && a > l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(c: f64) -> Bar {
+        Bar { time: 0, open: c, high: c + 0.001, low: c - 0.001, close: c, volume: 100.0 }
+    }
+
+    #[test]
+    fn macd_calentamiento_y_valores() {
+        // serie plana: MACD y señal son 0 cuando existen; NaN antes
+        let plana = vec![1.1000; 60];
+        let (linea, senal, hist) = macd(&plana, 12, 26, 9);
+        assert!(linea[24].is_nan() && !linea[25].is_nan(), "línea desde slow-1");
+        assert!(senal[32].is_nan() && !senal[33].is_nan(), "señal desde slow+signal-2");
+        assert!(linea[59].abs() < 1e-12 && senal[59].abs() < 1e-12 && hist[59].abs() < 1e-12);
+        // serie creciente: la EMA rápida va sobre la lenta, MACD positivo
+        let creciente: Vec<f64> = (0..60).map(|i| 1.1000 + i as f64 * 0.001).collect();
+        let (linea, senal, _) = macd(&creciente, 12, 26, 9);
+        assert!(linea[59] > 0.0 && senal[59] > 0.0, "MACD positivo en tendencia alcista");
+        // datos insuficientes: todo NaN, sin pánico
+        let (l, s, h) = macd(&[1.0, 2.0], 12, 26, 9);
+        assert!(l.iter().all(|v| v.is_nan()) && s.iter().all(|v| v.is_nan())
+            && h.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn cci_calentamiento_y_valores() {
+        // precio típico plano: desviación cero → NaN, no infinito
+        let planas: Vec<Bar> = (0..30).map(|_| bar(1.1000)).collect();
+        assert!(cci(&planas, 14).iter().all(|v| v.is_nan()));
+        // salto al final: CCI muy positivo en la última vela
+        let mut bars: Vec<Bar> = (0..29).map(|i| bar(1.1000 + (i % 3) as f64 * 0.0002)).collect();
+        bars.push(bar(1.1100));
+        let v = cci(&bars, 14);
+        assert!(v[12].is_nan() && !v[13].is_nan(), "CCI desde period-1");
+        assert!(v[29] > 100.0, "CCI {} tras el salto", v[29]);
+        assert!(cci(&bars[..5], 14).iter().all(|x| x.is_nan()));
+    }
 }

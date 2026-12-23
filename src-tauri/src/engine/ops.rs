@@ -8,49 +8,95 @@ use serde_json::{json, Value};
 
 use super::backtest;
 use super::datastore::Qfn;
-use super::rules::{evaluate_dir, Signal, Template};
+use super::rule::{evaluate_rule, ExitManagement, Rule};
+use super::rules::{Signal, Template};
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Metrics, Trade};
 
 pub struct StrategyCore {
     pub id: i64,
     pub name: String,
+    /// Plantilla histórica equivalente si la regla es de una condición
+    /// clásica; en reglas combinadas es solo referencia de compatibilidad.
     pub template: Template,
     pub params: [f64; 3],
     /// Compra o venta; las estrategias antiguas sin dirección son compra.
     pub direction: Direction,
+    /// Regla común (H5): es la definición que manda en motor y exportador.
+    pub rule: Rule,
+    /// true si la regla venía guardada (con su gestión de salida propia);
+    /// false si se convirtió de una plantilla antigua, cuya salida era la
+    /// configuración global vigente.
+    pub rule_saved: bool,
     pub bars: Vec<Bar>, // vacío si no hay dataset QFN legible para la estrategia
 }
 
 impl StrategyCore {
     pub fn has_bars(&self) -> bool { self.bars.len() >= 300 }
+
+    pub fn from_rule(id: i64, name: String, rule: Rule, bars: Vec<Bar>) -> Self {
+        let (template, params) = rule.as_template()
+            .unwrap_or((Template::MaCross, Template::MaCross.default_params()));
+        let direction = rule.direction;
+        Self { id, name, template, params, direction, rule, rule_saved: true, bars }
+    }
+
+    pub fn from_template(
+        id: i64, name: String, template: Template, params: [f64; 3],
+        direction: Direction, bars: Vec<Bar>,
+    ) -> Self {
+        let rule = Rule::from_template(template, params, direction);
+        Self { id, name, template, params, direction, rule, rule_saved: false, bars }
+    }
+
+    /// Regla efectiva con una configuración: si la estrategia es antigua
+    /// (sin regla guardada), su salida sigue siendo la de la configuración.
+    pub fn effective_rule(&self, cfg: &EngineCfg) -> Rule {
+        let mut rule = self.rule.clone();
+        if !self.rule_saved {
+            rule.exit = ExitManagement {
+                sl_atr_mult: cfg.sl_atr_mult,
+                tp_atr_mult: cfg.tp_atr_mult,
+                trailing_atr_mult: cfg.trailing_atr_mult,
+            };
+        }
+        rule
+    }
+
+    pub fn run(&self, bars: &[Bar], cfg: &EngineCfg) -> BacktestOutput {
+        backtest::run_rule(bars, &self.effective_rule(cfg), cfg).unwrap_or_default()
+    }
 }
 
 /// Carga estrategia + barras del dataset QFN asociado a su último backtest_run.
 pub fn load_strategy(db: &Connection, id: i64) -> Result<Option<StrategyCore>, String> {
-    let row: Option<(String, Option<i64>, Option<String>, Option<String>, Option<String>)> = db
+    let row: Option<(String, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>)> = db
         .query_row(
-            "select s.name, s.template_id, s.params, s.direction,
+            "select s.name, s.template_id, s.params, s.direction, s.logic,
                     (select df.file_path from backtest_runs b
                        join data_files df on df.id = b.data_file_id
                       where b.strategy_id = s.id and b.mode = 'bars' order by b.id desc limit 1)
              from strategies s where s.id = ?1",
             q![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(4)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(5)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((name, template_id, params_json, df_path, direction_saved)) = row else { return Ok(None) };
-    let tmpl = Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross);
-    let params: [f64; 3] = params_json
-        .and_then(|j| serde_json::from_str::<Value>(&j).ok())
-        .and_then(|v| v.get("p").and_then(|x| serde_json::from_value::<Vec<f64>>(x.clone()).ok()))
-        .and_then(|v| <[f64; 3]>::try_from(v).ok())
-        .unwrap_or_else(|| tmpl.default_params());
+    let Some((name, template_id, params_json, df_path, direction_saved, logic_json)) = row
+    else { return Ok(None) };
+    let direction = Direction::from_saved(direction_saved.as_deref());
+    // regla común guardada, o conversión de la plantilla antigua (H5)
+    let rule = Rule::from_saved(
+        logic_json.as_deref(), params_json.as_deref(), template_id, direction, None,
+    )?;
+    let rule_saved = [logic_json.as_deref(), params_json.as_deref()].into_iter().flatten()
+        .any(|raw| serde_json::from_str::<Value>(raw)
+            .map(|v| v.get("rule").is_some()).unwrap_or(false));
     let bars = df_path
         .and_then(|p| Qfn::read(std::path::Path::new(&p)).ok())
         .unwrap_or_default();
-    let direction = Direction::from_saved(direction_saved.as_deref());
-    Ok(Some(StrategyCore { id, name, template: tmpl, params, direction, bars }))
+    let mut core = StrategyCore::from_rule(id, name, rule, bars);
+    core.rule_saved = rule_saved;
+    Ok(Some(core))
 }
 
 /// Equity almacenada de la última corrida de una estrategia (None si no tiene).
@@ -387,24 +433,79 @@ pub fn axis(base: f64, n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Huecos numéricos de una regla: (condición, parámetro, valor, etiqueta).
+/// Sirve para perfilar/perturbar cualquier condición del catálogo, no solo
+/// las tres plantillas históricas.
+pub fn rule_param_slots(rule: &Rule) -> Vec<(usize, usize, f64, String)> {
+    let mut out = Vec::new();
+    for (ci, cond) in rule.conditions.iter().enumerate() {
+        for (pi, v) in cond.numeric_params().iter().enumerate() {
+            out.push((ci, pi, *v, format!("{} · parámetro {}", cond.label_es(), pi + 1)));
+        }
+    }
+    out
+}
+
+/// Regla con un parámetro numérico cambiado; None si deja de ser válida.
+pub fn rule_with_param(rule: &Rule, slot: usize, value: f64) -> Option<Rule> {
+    let slots = rule_param_slots(rule);
+    let (ci, pi, _, _) = slots.get(slot)?;
+    let mut next = rule.clone();
+    let mut params = next.conditions[*ci].numeric_params();
+    params[*pi] = value;
+    next.conditions[*ci] = next.conditions[*ci].with_numeric_params(&params);
+    next.validate().ok().map(|_| next)
+}
+
+/// Perturba todos los parámetros numéricos ±10 % (SPP/Monte Carlo); si una
+/// condición quedaría inválida, conserva su valor original.
+pub fn perturb_rule(rule: &Rule, next_rand: &mut dyn FnMut() -> f64) -> Rule {
+    let mut out = rule.clone();
+    for idx in 0..out.conditions.len() {
+        let cond = out.conditions[idx].clone();
+        let params: Vec<f64> = cond.numeric_params().iter()
+            .map(|v| round2(v * (1.0 + (next_rand() - 0.5) * 0.2)).max(1.0))
+            .collect();
+        if params.is_empty() { continue }
+        let candidate = cond.with_numeric_params(&params);
+        let mut trial = out.clone();
+        trial.conditions[idx] = candidate;
+        if trial.validate().is_ok() {
+            out = trial;
+        }
+    }
+    out
+}
+
 /// Walk-forward simple: train en el 60% inicial, eval OOS en el 40% final.
 /// WFE = 100 × PF(OOS) / PF(IS), con tope 150%.
-pub fn wfe_of(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> f64 {
+pub fn wfe_of_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> f64 {
     let cut = (bars.len() * 6 / 10).max(60);
     if bars.len().saturating_sub(cut) < 60 { return 0.0 }
-    let is = backtest::run_dir(&bars[..cut], tmpl, params, cfg, dir);
-    let oos = backtest::run_dir(&bars[cut..], tmpl, params, cfg, dir);
+    let is = backtest::run_rule(&bars[..cut], rule, cfg).unwrap_or_default();
+    let oos = backtest::run_rule(&bars[cut..], rule, cfg).unwrap_or_default();
     if is.metrics.profit_factor <= 0.01 { return 0.0 }
     (100.0 * oos.metrics.profit_factor / is.metrics.profit_factor).min(150.0)
 }
 
-pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> u32 {
+pub fn wfe_oos_trade_count_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> u32 {
     let cut = (bars.len() * 6 / 10).max(60);
     if bars.len().saturating_sub(cut) < 60 { return 0 }
-    backtest::run_dir(&bars[cut..], tmpl, params, cfg, dir).metrics.n_trades
+    backtest::run_rule(&bars[cut..], rule, cfg).unwrap_or_default().metrics.n_trades
 }
 
-/// Grid p1 × p2 con PF/maxDD (optimizer) o WFE + veredicto (WF matrix).
+pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> u32 {
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    wfe_oos_trade_count_rule(bars, &rule, cfg)
+}
+
+/// Grid de los dos primeros parámetros numéricos de la regla con PF/maxDD
+/// (optimizer) o WFE + veredicto (WF matrix). Una regla de solo patrones
+/// no tiene parámetros que barrer: error claro.
 pub fn run_grid(
     core: &StrategyCore,
     cfg: &EngineCfg,
@@ -414,31 +515,44 @@ pub fn run_grid(
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset QFN cargable — importa el CSV primero", core.id));
     }
+    let rule = core.effective_rule(cfg);
+    let slots = rule_param_slots(&rule);
+    if slots.is_empty() {
+        return Err("esta regla no tiene parámetros numéricos que barrer (solo patrones)".into());
+    }
     let n = steps.max(3).min(9);
-    let a_vals = axis(core.params[0], n).into_iter().map(|v| v.max(2.0)).collect::<Vec<_>>();
-    let b_vals = axis(core.params[1], n).into_iter().map(|v| v.max(2.0)).collect::<Vec<_>>();
+    let a_vals = axis(slots[0].2, n).into_iter().map(|v| v.max(2.0)).collect::<Vec<_>>();
+    let b_vals = if slots.len() > 1 {
+        axis(slots[1].2, n).into_iter().map(|v| v.max(2.0)).collect::<Vec<_>>()
+    } else {
+        vec![slots[0].2]
+    };
     let mut cells: Vec<Value> = Vec::new();
     let mut best: Option<Value> = None;
     let mut best_score = f64::MIN;
     for a in &a_vals {
         for b in &b_vals {
-            let p = [round1(*a).max(2.0), round1(*b).max(2.0), core.params[2]];
-            let out = backtest::run_dir(&core.bars, core.template, p, cfg, core.direction);
+            let variante = rule_with_param(&rule, 0, round1(*a).max(2.0))
+                .and_then(|r| if slots.len() > 1 {
+                    rule_with_param(&r, 1, round1(*b).max(2.0))
+                } else { Some(r) });
+            let out = variante.as_ref()
+                .map(|r| backtest::run_rule(&core.bars, r, cfg).unwrap_or_default())
+                .unwrap_or_default();
             let (cell, score) = if kind == "wf" {
-                let wfe = round1(wfe_of(&core.bars, core.template, p, cfg, core.direction));
-                let s = wfe_of(&core.bars, core.template, p, cfg, core.direction) - out.metrics.max_dd * 0.3;
+                let wfe = variante.as_ref()
+                    .map(|r| round1(wfe_of_rule(&core.bars, r, cfg)))
+                    .unwrap_or(0.0);
+                let sc = wfe - out.metrics.max_dd * 0.3;
                 let verdict = if wfe >= 50.0 { "pass" } else if wfe >= 35.0 { "warn" } else { "fail" };
-                (json!({ "a": a, "b": b, "wfe": wfe, "maxDD": round1(out.metrics.max_dd), "verdict": verdict }), s)
+                (json!({ "a": a, "b": b, "wfe": wfe, "maxDD": round1(out.metrics.max_dd), "verdict": verdict }), sc)
             } else {
                 (json!({ "a": a, "b": b, "pf": round2(out.metrics.profit_factor), "maxDD": round1(out.metrics.max_dd) }),
                  out.metrics.profit_factor)
             };
             if score > best_score {
                 best_score = score;
-                best = Some(match kind {
-                    "wf" => cell.clone(), // el mejor es el propio cell (wfe + verdict)
-                    _ => json!({ "a": a, "b": b, "pf": round2(out.metrics.profit_factor), "maxDD": round1(out.metrics.max_dd) }),
-                });
+                best = Some(cell.clone());
             }
             cells.push(cell);
         }
@@ -446,8 +560,8 @@ pub fn run_grid(
     Ok(json!({ "aValues": a_vals, "bValues": b_vals, "cells": cells, "best": best }))
 }
 
-/// Perfil de optimización estilo Pardo: barrido de p1 con net por valor y
-/// clasificación de la forma (meseta / unimodal / puntual).
+/// Perfil de optimización estilo Pardo: barrido de un parámetro de la regla
+/// con net por valor y clasificación de la forma (meseta/unimodal/puntual).
 pub fn opt_profile(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset QFN cargable — importa el CSV primero", core.id));
@@ -459,9 +573,8 @@ pub fn opt_profile_all(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, St
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset QFN cargable — importa el CSV primero", core.id));
     }
-    let names = core.template.param_names();
-    let profiles: Result<Vec<Value>, String> = (0..3)
-        .filter(|i| names[*i] != "—" && core.params[*i] > 0.0)
+    let slots = rule_param_slots(&core.effective_rule(cfg));
+    let profiles: Result<Vec<Value>, String> = (0..slots.len())
         .map(|i| opt_profile_axis(core, cfg, i))
         .collect();
     let profiles = profiles?;
@@ -471,23 +584,24 @@ pub fn opt_profile_all(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, St
     Ok(json!({ "profiles": profiles }))
 }
 
-fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, param_index: usize) -> Result<Value, String> {
-    let param_name = core.template.param_names()[param_index];
-    if param_name == "—" || core.params[param_index] <= 0.0 {
-        return Err(format!("El parámetro {} no está activo.", param_index + 1));
-    }
+fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, slot: usize) -> Result<Value, String> {
+    let rule = core.effective_rule(cfg);
+    let slots = rule_param_slots(&rule);
+    let Some((_, _, base_value, etiqueta)) = slots.get(slot) else {
+        return Err(format!("El parámetro {} no está activo.", slot + 1));
+    };
     let n = 12;
-    let base = core.params[param_index].abs().max(1.0);
+    let base = base_value.abs().max(1.0);
     let vals: Vec<f64> = (0..n)
         .map(|i| round1(base * (0.3 + 2.2 * i as f64 / (n - 1) as f64)).max(2.0))
         .collect();
     let mut points: Vec<Value> = Vec::new();
     let mut nets: Vec<f64> = Vec::with_capacity(n);
     for v in &vals {
-        let mut params = core.params;
-        params[param_index] = round1(*v);
-        let out = backtest::run_dir(&core.bars, core.template, params, cfg, core.direction);
-        let net = round2(out.metrics.net_profit);
+        let net = rule_with_param(&rule, slot, round1(*v))
+            .map(|r| backtest::run_rule(&core.bars, &r, cfg)
+                .map(|o| round2(o.metrics.net_profit)).unwrap_or(0.0))
+            .unwrap_or(0.0);
         nets.push(net);
         points.push(json!({ "param": v, "netProfit": net }));
     }
@@ -503,7 +617,6 @@ fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, param_index: usize) ->
     } else {
         (ok.iter().cloned().fold(f64::MAX, f64::min), ok.iter().cloned().fold(f64::MIN, f64::max))
     };
-    // forma: anchura de la franja estable respecto del rango total del barrido
     let width = stable_to - stable_from;
     let span = vals.last().copied().unwrap_or(1.0) - vals[0];
     let shape = if span <= 0.0 { "puntual" }
@@ -511,59 +624,55 @@ fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, param_index: usize) ->
         else if width >= span * 0.2 { "unimodal" }
         else { "puntual" };
     Ok(json!({
-        "paramIndex": param_index,
-        "param": format!("p{} · {}", param_index + 1, param_name),
+        "paramIndex": slot,
+        "param": format!("p{} · {}", slot + 1, etiqueta),
         "points": points,
         "stableFrom": stable_from, "stableTo": stable_to,
         "shape": shape, "bestParam": vals[ib],
     }))
 }
 
-
 /// ── Editor sin codigo: guardar la regla y recalcular la corrida ──────────
 ///
-/// Persiste la regla editada (plantilla + parametros + logico) y vuelve a correr
-/// el backtest sobre el dataset de la estrategia, guardando la corrida nueva con
-/// sus metricas, su equity y su corte out-of-sample. Si la regla no produce
-/// operaciones, no se toca nada: se devuelve el error y la estrategia sigue como
-/// estaba.
-pub fn save_logic(
+/// Persiste la regla común editada (1..=3 condiciones, validada en el núcleo)
+/// y vuelve a correr el backtest sobre el dataset de la estrategia,
+/// guardando la corrida nueva y marcando obsoletos score/veredictos. Si la
+/// regla es inválida o no produce operaciones, no se toca nada.
+pub fn save_logic_rule(
     db: &Connection,
     dataset_path: &std::path::Path,
     data_file_id: i64,
     cfg: &EngineCfg,
     strategy_id: i64,
-    template: Template,
-    p: [f64; 3],
-    logic: &serde_json::Value,
+    rule: &Rule,
 ) -> Result<Value, String> {
+    rule.validate()?;
     let bars = crate::engine::datastore::Qfn::read(dataset_path)
         .map_err(|e| format!("no se pudo leer el dataset: {e}"))?;
     if bars.len() < 200 {
         return Err(format!("dataset demasiado pequeno ({} barras)", bars.len()));
     }
-
-    // la dirección es de la estrategia y el editor no la cambia en esta
-    // iteración: se conserva la guardada (compra si es antigua)
-    let direction_saved: Option<String> = db
-        .query_row("select direction from strategies where id = ?1", rusqlite::params![strategy_id], |r| r.get(0))
-        .optional().map_err(|e| e.to_string())?.flatten();
-    let direction = Direction::from_saved(direction_saved.as_deref());
     // correr la regla nueva ANTES de persistir
-    let out = backtest::run_dir(&bars, template, p, cfg, direction);
+    let out = backtest::run_rule(&bars, rule, cfg)?;
     if out.trades.is_empty() {
-        return Err("esta regla no genera operaciones en este dataset: revisa los parametros".into());
+        return Err("esta regla no genera operaciones en este dataset: revisa las condiciones".into());
     }
     let oos_frac = oos_frac_of(&bars, &out.trades);
+    let (template, p) = rule.as_template()
+        .unwrap_or((Template::MaCross, Template::MaCross.default_params()));
+    let direction = rule.direction;
 
     db.execute(
-        "update strategies set template_id = ?1, params = ?2, logic = ?3, status = 'active',
-             robust_score = null, robust_detail = null
-         where id = ?4",
+        "update strategies set template_id = ?1, params = ?2, logic = ?3, direction = ?4,
+             status = 'active', robust_score = null, robust_detail = null
+         where id = ?5",
         rusqlite::params![
             template_id_of(template),
-            serde_json::json!({ "p": p, "direction": direction.as_str() }).to_string(),
-            logic.to_string(),
+            serde_json::json!({
+                "p": p, "direction": direction.as_str(), "rule": rule,
+            }).to_string(),
+            rule.to_json().to_string(),
+            direction.as_str(),
             strategy_id,
         ],
     )
@@ -596,14 +705,38 @@ pub fn save_logic(
     Ok(json!({
         "strategyId": strategy_id,
         "nombre": name,
-        "plantilla": template.label(),
-        "params": { "p": p, "direction": direction.as_str() },
+        "plantilla": rule.summary_name(),
+        "params": { "p": p, "direction": direction.as_str(), "rule": rule },
+        "rule": rule,
         "direction": direction.as_str(),
         "metrics": metrics_json(&out.metrics),
         "equity": out.equity,
         "oosFrac": oos_frac,
         "nTrades": out.metrics.n_trades,
     }))
+}
+
+/// Compatibilidad: guardar una plantilla histórica del editor antiguo.
+pub fn save_logic(
+    db: &Connection,
+    dataset_path: &std::path::Path,
+    data_file_id: i64,
+    cfg: &EngineCfg,
+    strategy_id: i64,
+    template: Template,
+    p: [f64; 3],
+    _logic: &serde_json::Value,
+) -> Result<Value, String> {
+    let direction_saved: Option<String> = db
+        .query_row("select direction from strategies where id = ?1", rusqlite::params![strategy_id], |r| r.get(0))
+        .optional().map_err(|e| e.to_string())?.flatten();
+    let direction = Direction::from_saved(direction_saved.as_deref());
+    let mut rule = Rule::from_template(template, p, direction);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    save_logic_rule(db, dataset_path, data_file_id, cfg, strategy_id, &rule)
 }
 
 /// id de plantilla en la DB (mismo mapeo que `Template::from_id`).
@@ -649,6 +782,20 @@ pub fn retest_periods(
     dir: Direction,
     k: usize,
 ) -> Result<Value, String> {
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    retest_periods_rule(bars, &rule, cfg, k)
+}
+
+pub fn retest_periods_rule(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+    k: usize,
+) -> Result<Value, String> {
     let cut = (bars.len() * 7 / 10).max(100);
     let oos = &bars[cut..];
     if oos.len() < 60 {
@@ -668,7 +815,7 @@ pub fn retest_periods(
         let ini = i * ventana;
         let fin = if i == k - 1 { oos.len() } else { ini + ventana };
         let trozo = &oos[ini..fin];
-        let out = backtest::run_dir(trozo, tmpl, params, cfg, dir);
+        let out = backtest::run_rule(trozo, rule, cfg).unwrap_or_default();
         let m = &out.metrics;
         let (verdict, nota) = if m.n_trades == 0 {
             ("fail", "la regla no se activa en este periodo".to_string())
@@ -833,7 +980,20 @@ pub fn risk_profile(
     cfg: &EngineCfg,
     dir: Direction,
 ) -> Result<Value, String> {
-    let out = backtest::run_dir(bars, tmpl, params, cfg, dir);
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    risk_profile_rule(bars, &rule, cfg)
+}
+
+pub fn risk_profile_rule(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+) -> Result<Value, String> {
+    let out = backtest::run_rule(bars, rule, cfg).unwrap_or_default();
     if out.trades.is_empty() {
         return Err("esta estrategia no genera operaciones en el dataset".into());
     }
@@ -979,7 +1139,7 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base_out = backtest::run_dir(&core.bars, core.template, core.params, cfg, core.direction);
+    let base_out = core.run(&core.bars, cfg);
     if base_out.trades.is_empty() {
         return Err("la estrategia no tiene trades que perturbar en este dataset".into());
     }
@@ -990,13 +1150,8 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
         if t == "randomize_params" {
             for k in 0..trials {
                 let mut rr = Rng::new(9000 + k as u64);
-                let mut p = core.params;
-                for (i, name) in core.template.param_names().iter().enumerate() {
-                    if *name != "—" {
-                        p[i] = round2(p[i] * (1.0 + (rr.next() - 0.5) * 0.2)).max(1.0);
-                    }
-                }
-                let o = backtest::run_dir(&core.bars, core.template, p, cfg, core.direction);
+                let perturbada = perturb_rule(&core.effective_rule(cfg), &mut || rr.next());
+                let o = backtest::run_rule(&core.bars, &perturbada, cfg).unwrap_or_default();
                 nets.push(o.metrics.net_profit);
             }
             results.push(mc_value(t, nets));
@@ -1054,8 +1209,14 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base_sig = evaluate_dir(core.template, core.params, &core.bars, cfg, core.direction);
+    let rule = core.effective_rule(cfg);
+    let base_sig = evaluate_rule(&rule, &core.bars)?;
     let atr_vals = super::indicators::atr(&core.bars, 14);
+    let mut cfg_exit = cfg.clone();
+    cfg_exit.sl_atr_mult = rule.exit.sl_atr_mult;
+    cfg_exit.tp_atr_mult = rule.exit.tp_atr_mult;
+    cfg_exit.trailing_atr_mult = rule.exit.trailing_atr_mult;
+    let cfg = &cfg_exit;
     let base_out = backtest::run_signals(&core.bars, &base_sig, &atr_vals, cfg);
     let net0 = base_out.metrics.net_profit;
     if base_out.metrics.n_trades < 20 || net0 <= 0.0 {
@@ -1093,13 +1254,8 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
         let net = match (*key, sigs) {
             ("param_permute", _) => {
                 let mut rr = Rng::new(82731);
-                let mut p = core.params;
-                for (i, name) in core.template.param_names().iter().enumerate() {
-                    if *name != "—" {
-                        p[i] = round2(p[i] * (1.0 + (rr.next() - 0.5) * 0.2)).max(1.0);
-                    }
-                }
-                let sigs2 = evaluate_dir(core.template, p, &core.bars, cfg, core.direction);
+                let perturbada = perturb_rule(&rule, &mut || rr.next());
+                let sigs2 = evaluate_rule(&perturbada, &core.bars).unwrap_or_default();
                 backtest::run_signals(&core.bars, &sigs2, &atr_vals, cfg).metrics.net_profit
             }
             ("random_entry", _) => {
@@ -1159,10 +1315,23 @@ pub fn retest_on_market(
     cfg: &EngineCfg,
     dir: Direction,
 ) -> Result<Value, String> {
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    retest_on_market_rule(bars, &rule, cfg)
+}
+
+pub fn retest_on_market_rule(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+) -> Result<Value, String> {
     if bars.len() < 200 {
         return Err(format!("dataset demasiado corto ({} barras)", bars.len()));
     }
-    let out = backtest::run_dir(bars, tmpl, params, cfg, dir);
+    let out = backtest::run_rule(bars, rule, cfg).unwrap_or_default();
     let m = &out.metrics;
     let (verdict, nota) = if m.n_trades == 0 {
         ("fail", "la regla no se activa en este mercado".to_string())
@@ -1216,7 +1385,8 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base = backtest::run_dir(&core.bars, core.template, core.params, cfg, core.direction);
+    let rule = core.effective_rule(cfg);
+    let base = backtest::run_rule(&core.bars, &rule, cfg).unwrap_or_default();
     let mk = |name: &str, out: &BacktestOutput| -> Value {
         json!({
             "name": name,
@@ -1224,14 +1394,20 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
             "improvement": round2(out.metrics.net_profit - base.metrics.net_profit),
         })
     };
-    let mut c1 = cfg.clone(); c1.sl_atr_mult = 1.5;
-    let mut c2 = cfg.clone(); c2.tp_atr_mult = 5.0;
-    let mut c3 = cfg.clone(); c3.tp_atr_mult = 0.0; // solo stop
-    let p1 = core.params[0] * 1.3;
-    let run1 = backtest::run_dir(&core.bars, core.template, core.params, &c1, core.direction);
-    let run2 = backtest::run_dir(&core.bars, core.template, core.params, &c2, core.direction);
-    let run3 = backtest::run_dir(&core.bars, core.template, core.params, &c3, core.direction);
-    let run4 = backtest::run_dir(&core.bars, core.template, [p1, core.params[1], core.params[2]], cfg, core.direction);
+    let con_salida = |sl: f64, tp: f64| {
+        let mut r = rule.clone();
+        r.exit.sl_atr_mult = sl;
+        r.exit.tp_atr_mult = tp;
+        backtest::run_rule(&core.bars, &r, cfg).unwrap_or_default()
+    };
+    let run1 = con_salida(1.5, rule.exit.tp_atr_mult);
+    let run2 = con_salida(rule.exit.sl_atr_mult, 5.0);
+    let run3 = con_salida(rule.exit.sl_atr_mult, 0.0); // solo stop
+    let slots = rule_param_slots(&rule);
+    let run4 = slots.first()
+        .and_then(|(_, _, v, _)| rule_with_param(&rule, 0, v * 1.3))
+        .map(|r| backtest::run_rule(&core.bars, &r, cfg).unwrap_or_default())
+        .unwrap_or_else(|| base.clone());
     let variants = vec![
         mk("Stop más ajustado (SL ×1.5 ATR)", &run1),
         mk("Objetivo ampliado (TP ×5 ATR)", &run2),
@@ -1263,14 +1439,7 @@ mod tests {
 
     #[test]
     fn optimizer_devuelve_metricas_y_mejor_combinacion_segun_modo() {
-        let core = StrategyCore {
-            id: 1,
-            name: "Optimizer test".into(),
-            template: Template::MaCross,
-            params: [20.0, 50.0, 0.0],
-            direction: Direction::Long,
-            bars: serie_con_ciclos(1200),
-        };
+        let core = StrategyCore::from_template(1, "Optimizer test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie_con_ciclos(1200));
         let cfg = EngineCfg::default();
 
         let simple = run_grid(&core, &cfg, 3, "simple").unwrap();
@@ -1294,14 +1463,7 @@ mod tests {
 
     #[test]
     fn monte_carlo_shuffle_mide_drawdown_y_expone_el_numero_de_iteraciones() {
-        let core = StrategyCore {
-            id: 1,
-            name: "MC test".into(),
-            template: Template::MaCross,
-            params: [20.0, 50.0, 0.0],
-            direction: Direction::Long,
-            bars: serie_con_ciclos(1200),
-        };
+        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie_con_ciclos(1200));
         let result = mc_suite(&core, &EngineCfg::default(), &["shuffle".into()], 100).unwrap();
         let shuffle = &result["results"][0];
 
@@ -1347,14 +1509,7 @@ mod tests {
 
     #[test]
     fn monte_carlo_rechaza_pruebas_sin_simulacion_real() {
-        let core = StrategyCore {
-            id: 1,
-            name: "MC test".into(),
-            template: Template::MaCross,
-            params: [20.0, 50.0, 0.0],
-            direction: Direction::Long,
-            bars: serie_con_ciclos(1200),
-        };
+        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie_con_ciclos(1200));
         let result = mc_suite(&core, &EngineCfg::default(), &["use_variants".into()], 100);
 
         assert!(result.unwrap_err().contains("no está implementada"));
@@ -1371,14 +1526,7 @@ mod tests {
 
     #[test]
     fn perfil_estricto_revisa_todos_los_parametros_activos() {
-        let core = StrategyCore {
-            id: 1,
-            name: "perfil".into(),
-            template: Template::RsiReversion,
-            params: [14.0, 30.0, 70.0],
-            direction: Direction::Long,
-            bars: serie_con_ciclos(1200),
-        };
+        let core = StrategyCore::from_template(1, "perfil".into(), Template::RsiReversion, [14.0, 30.0, 70.0], Direction::Long, serie_con_ciclos(1200));
         let result = opt_profile_all(&core, &EngineCfg::default()).unwrap();
         let profiles = result["profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 3);

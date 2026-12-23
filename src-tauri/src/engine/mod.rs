@@ -9,6 +9,7 @@ pub mod datastore;
 pub mod ticks;
 pub mod tick_backtest;
 pub mod rules;
+pub mod rule;
 pub mod ops;
 pub mod verdicts;
 pub mod robust;

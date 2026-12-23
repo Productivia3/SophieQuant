@@ -10,6 +10,10 @@ import { Badge } from '../components/Badge'
 import { EmptyState } from '../components/EmptyState'
 import { TableSkeleton } from '../components/TableSkeleton'
 import { fmtMoney, fmtNum } from '../lib/utils'
+import {
+  catalogo, etiquetaCondicion, metaDe, reglaSeed, validarRegla,
+  MAX_CONDICIONES, type RuleRec,
+} from '../lib/rule'
 
 /* ───────────────────────── S13 · Monte Carlo ────────────────────── */
 
@@ -401,37 +405,17 @@ function CandleChart({ candles, trades, oosFrom, oosLabel, overlays, overlayOn }
 
 /* ───────────────────────── S07 · Editor de estrategia ───────────── */
 
-interface RuleRow { left: string; op: string; right: string }
-
-const indicatorOptions = ['RSI(14)', 'MA(20) close', 'EMA(50) close', 'MACD(12,26,9) signal', 'Stoch(14,3) %K', 'CCI(14)', 'ATR(14)', 'Bollinger(20,2) upper', 'Bollinger(20,2) lower']
-const marketOptions = ['High', 'Low', 'Open', 'Close', 'Previous bar close']
-const opOptions = ['>', '<', '≥', '≤', 'crosses above', 'crosses below']
-const targetOptions = ['Open trade', 'Close trade', 'Nothing (continuar)']
-const valueOptions = ['70', '30', '1.5 × ATR(14)', 'Close de ayer']
-
-/** Reglas que el motor ejecuta de verdad (engine/rules.rs). El editor solo ofrece estas: no hay bloques decorativos que luego el motor no sepa evaluar. `paramNames` debe coincidir con `Template::param_names()` del motor. */
-interface Regla {
-  id: number
-  nombre: string
-  resumen: string
-  paramNames: [string, string, string]
-  labels: [string, string, string]
-  defaults: [number, number, number]
-}
-
-const reglas: Regla[] = [
-  { id: 1, nombre: 'Cruce de medias', resumen: 'Entra cuando la media rapida cruza por encima de la lenta; sale cuando cruza por debajo.', paramNames: ['p_fast', 'p_slow', '-'], labels: ['Media rapida', 'Media lenta', '—'], defaults: [20, 50, 0] },
-  { id: 2, nombre: 'Reversión RSI', resumen: 'Entra cuando el RSI sale de sobreventa; sale cuando sale de sobrecompra.', paramNames: ['p_rsi', 'th_low', 'th_high'], labels: ['Periodo RSI', 'Umbral de sobreventa', 'Umbral de sobrecompra'], defaults: [14, 30, 70] },
-  { id: 3, nombre: 'Ruptura con filtro de tendencia', resumen: 'Entra al romper el maximo de la ventana; sale al perder el minimo.', paramNames: ['p_lookback', 'sl_atr', 'tp_atr'], labels: ['Ventana de ruptura', 'Stop (x ATR)', 'Objetivo (x ATR)'], defaults: [20, 2, 3] },
-]
+// Editor de la regla común (H5): dirección + 1..3 condiciones de entrada
+// del catálogo + salida. Solo se ofrece lo que el motor ejecuta de verdad,
+// y la cuarta condición se bloquea aquí y en el núcleo.
 
 export function S07Editor() {
   const params = useParams()
   const strategyId = +(params.id ?? 1)
   const navigate = useNavigate()
   const [strategy, setStrategy] = useState<StrategyRec | null>(null)
-  const [reglaId, setReglaId] = useState<number>(1)
-  const [vals, setVals] = useState<[number, number, number]>([20, 50, 0])
+  const [rule, setRule] = useState<RuleRec | null>(null)
+  const [nueva, setNueva] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [guardado, setGuardado] = useState<SavedStrategy | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -440,33 +424,59 @@ export function S07Editor() {
     api.getStrategy(strategyId).then(s => {
       if (!s) return
       setStrategy(s)
-      const tpl = s.templateId ?? 1
-      const regla = reglas.find(r => r.id === tpl) ?? reglas[0]
-      const p = (s.params as { p?: number[] } | null)?.p
-      setReglaId(regla.id)
-      setVals([typeof p?.[0] === 'number' ? p[0] : regla.defaults[0], typeof p?.[1] === 'number' ? p[1] : regla.defaults[1], typeof p?.[2] === 'number' ? p[2] : regla.defaults[2]])
+      const dir = s.direction ?? 'long'
+      setRule(s.rule?.rule ?? reglaSeed(s.id, dir))
     })
   }, [strategyId])
 
-  const regla = reglas.find(r => r.id === reglaId) ?? reglas[0]
+  const catalogoDir = useMemo(
+    () => (rule ? catalogo(rule.direction) : []),
+    [rule?.direction],
+  )
+  const disponibles = catalogoDir.filter(
+    e => !rule?.conditions.some(c =>
+      (c.kind === 'pattern' ? `pattern:${c.pattern}` : c.kind) === e.key),
+  )
+  const enElMaximo = (rule?.conditions.length ?? 0) >= MAX_CONDICIONES
+  const errorRegla = rule ? validarRegla(rule) : null
 
-  function cambiarRegla(id: number) {
-    const r = reglas.find(x => x.id === id) ?? reglas[0]
-    setReglaId(r.id)
-    setVals([...r.defaults])
+  function actualizar(next: RuleRec) {
+    setRule(next)
     setGuardado(null)
     setError(null)
   }
 
+  function anadir() {
+    if (!rule || enElMaximo) return
+    const entrada = disponibles.find(e => e.key === nueva) ?? disponibles[0]
+    if (!entrada) return
+    actualizar({ ...rule, conditions: [...rule.conditions, { ...entrada.condition }] })
+    setNueva('')
+  }
+
+  function quitar(idx: number) {
+    if (!rule || rule.conditions.length <= 1) return
+    actualizar({ ...rule, conditions: rule.conditions.filter((_, i) => i !== idx) })
+  }
+
+  function cambiarParam(idx: number, field: string, value: number) {
+    if (!rule || !Number.isFinite(value)) return
+    actualizar({
+      ...rule,
+      conditions: rule.conditions.map((c, i) => (i === idx ? { ...c, [field]: value } : c)),
+    })
+  }
+
+  function cambiarSalida(field: keyof RuleRec['exit'], value: number) {
+    if (!rule || !Number.isFinite(value)) return
+    actualizar({ ...rule, exit: { ...rule.exit, [field]: value } })
+  }
+
   async function guardar() {
+    if (!rule) return
     setBusy(true); setError(null); setGuardado(null)
     try {
-      const res = await api.saveStrategyLogic(strategyId, regla.id, [...vals], {
-        regla: regla.nombre,
-        params: { [regla.paramNames[0]]: vals[0], [regla.paramNames[1]]: vals[1], [regla.paramNames[2]]: vals[2] },
-        accion: strategy?.direction ?? 'long',
-      })
-      setGuardado(res)
+      setGuardado(await api.saveStrategyRule(strategyId, rule))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -481,63 +491,124 @@ export function S07Editor() {
       title={strategy ? `Editar ${strategy.name}` : 'Editor de estrategia'}
       icon={<RefreshCw size={16} />}
       actions={
-        <Button variant="primary" loading={busy} disabled={!strategy || busy} onClick={() => void guardar()}>
+        <Button variant="primary" loading={busy}
+          disabled={!strategy || !rule || busy || !!errorRegla}
+          onClick={() => void guardar()}>
           Guardar y recalcular
         </Button>
       }
     >
       <div className="mx-auto max-w-3xl space-y-4 p-4">
-        {!strategy ? <TableSkeleton rows={4} height={180} /> : (
+        {!strategy || !rule ? <TableSkeleton rows={4} height={180} /> : (
           <>
             <section className="rounded-md border border-border bg-surface p-3">
-              <h2 className="mb-2 text-sm font-semibold text-muted">Regla de la estrategia</h2>
-              <div className="space-y-2" role="radiogroup" aria-label="Regla de la estrategia">
-                {reglas.map(r => (
-                  <label key={r.id}
-                    className={`flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm ${ reglaId === r.id ? 'border-accent text-text' : 'border-border text-muted hover:border-border-input'}`}>
-                    <input type="radio" name="regla" value={r.id} checked={reglaId === r.id} onChange={() => cambiarRegla(r.id)} className="mt-0.5" />
-                    <span>
-                      <span className="font-medium text-text">{r.nombre}</span>
-                      <span className="block text-xs text-muted">{r.resumen}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <p className="mt-2 text-xs text-muted">
-                El motor ejecuta estas tres reglas y nada mas: por qué el editor no ofrece bloques que luego no sabría evaluar (MACD, Stochastic, CCI, patrones de vela…).
+              <h2 className="mb-1 text-sm font-semibold text-muted">
+                Condiciones de entrada: {rule.conditions.length} de 3
+              </h2>
+              <p className="mb-3 text-xs text-muted">
+                Estrategia de <b>{rule.direction === 'short' ? 'venta' : 'compra'}</b>. Se entra
+                cuando todas las condiciones están activas y alguna da su señal en la vela
+                cerrada. El máximo es 3: con más, la estrategia se ajusta demasiado al pasado
+                y opera muy pocas veces. El catálogo es amplio (8 indicadores y 11 patrones de
+                velas), pero cada estrategia combina como mucho 3 ideas.
               </p>
+              <ul className="space-y-2">
+                {rule.conditions.map((cond, idx) => {
+                  const meta = metaDe(cond)
+                  return (
+                    <li key={`${cond.kind}-${idx}`}
+                      className="rounded-md border border-border p-2">
+                      <div className="flex items-start gap-2">
+                        <span className="text-sm">
+                          <span className="font-medium text-text">{etiquetaCondicion(cond)}</span>
+                          {meta?.description && (
+                            <span className="block text-xs text-muted">{meta.description}</span>
+                          )}
+                        </span>
+                        <Button variant="ghost" size="sm" className="ml-auto"
+                          disabled={rule.conditions.length <= 1}
+                          aria-label={`Quitar ${etiquetaCondicion(cond)}`}
+                          onClick={() => quitar(idx)}>
+                          Quitar
+                        </Button>
+                      </div>
+                      {(meta?.params.length ?? 0) > 0 && (
+                        <div className="mt-2 grid gap-2 md:grid-cols-3">
+                          {meta!.params.map(p => (
+                            <label key={p.field} className="block text-xs text-muted">
+                              <span className="mb-1 block">{p.label}</span>
+                              <input
+                                type="number"
+                                min={p.min} max={p.max} step={p.step}
+                                aria-label={`${etiquetaCondicion(cond)}: ${p.label}`}
+                                value={Number(cond[p.field] ?? 0)}
+                                onChange={e => cambiarParam(idx, p.field, Number(e.target.value))}
+                                className="h-8 w-full rounded-md border border-border-input bg-surface px-2 font-mono text-sm text-text"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <label className="text-xs text-muted" htmlFor="nueva-condicion">
+                  Añadir condición
+                </label>
+                <select id="nueva-condicion"
+                  className="h-8 rounded-md border border-border-input bg-surface px-2 text-sm"
+                  value={nueva}
+                  disabled={enElMaximo || disponibles.length === 0}
+                  onChange={e => setNueva(e.target.value)}>
+                  <option value="">Elige una condición…</option>
+                  {disponibles.map(e => (
+                    <option key={e.key} value={e.key}>{e.label}</option>
+                  ))}
+                </select>
+                <Button variant="secondary" size="sm"
+                  disabled={enElMaximo || disponibles.length === 0}
+                  onClick={anadir}>
+                  Añadir condición
+                </Button>
+              </div>
+              {enElMaximo && (
+                <p className="mt-2 text-xs text-warning" role="status">
+                  Ya tienes 3 condiciones, el máximo. Para añadir otra, quita antes una de
+                  las actuales: más condiciones no significa mejor estrategia, significa
+                  más ajuste al pasado y menos operaciones.
+                </p>
+              )}
+              {errorRegla && (
+                <p className="mt-2 text-xs text-danger" role="alert">{errorRegla}</p>
+              )}
             </section>
 
             <section className="rounded-md border border-border bg-surface p-3">
-              <h2 className="mb-2 text-sm font-semibold text-muted">Parametros de la regla</h2>
+              <h2 className="mb-1 text-sm font-semibold text-muted">Salida (no cuenta en el máximo)</h2>
+              <p className="mb-3 text-xs text-muted">
+                Stop, objetivo y trailing se miden en veces el ATR (la volatilidad típica).
+                Objetivo 0 = sin objetivo; trailing 0 = apagado.
+              </p>
               <div className="grid gap-2 md:grid-cols-3">
-                {regla.labels.map((label, i) => (
-                  <label key={i} className="block text-xs text-muted">
-                    <span className="mb-1 block">
-                      {label}
-                      <span className="ml-1 font-mono text-[10px] text-muted/70">{regla.paramNames[i]}</span>
-                    </span>
+                {([
+                  ['slAtrMult', 'Stop (× ATR)'],
+                  ['tpAtrMult', 'Objetivo (× ATR)'],
+                  ['trailingAtrMult', 'Trailing (× ATR)'],
+                ] as Array<[keyof RuleRec['exit'], string]>).map(([field, label]) => (
+                  <label key={field} className="block text-xs text-muted">
+                    <span className="mb-1 block">{label}</span>
                     <input
-                      type="number"
-                      step="0.1"
+                      type="number" min={0} max={20} step={0.1}
                       aria-label={label}
-                      disabled={regla.paramNames[i] === '-'}
-                      value={Number.isFinite(vals[i]) ? vals[i] : ''}
-                      onChange={e => {
-                        const value = Number(e.target.value)
-                        setVals(previous => {
-                          const next: [number, number, number] = [...previous]
-                          next[i] = Number.isFinite(value) ? value : previous[i]
-                          return next
-                        })
-                        setGuardado(null)
-                      }}
-                      className="h-8 w-full rounded-md border border-border-input bg-surface px-2 font-mono text-sm text-text disabled:opacity-50"
+                      value={rule.exit[field]}
+                      onChange={e => cambiarSalida(field, Number(e.target.value))}
+                      className="h-8 w-full rounded-md border border-border-input bg-surface px-2 font-mono text-sm text-text"
                     />
                   </label>
                 ))}
               </div>
-              <p className="mt-2 text-xs text-muted">Al cumplirse: <b>comprar</b> y cerrar al salir. La version actual es solo largo.</p>
             </section>
 
             {error && (<div role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-danger">{error}</div>)}

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use super::backtest;
 use super::metrics;
+use super::rule::{ExitManagement, Rule};
 use super::rules::Template;
 use super::types::{Bar, Direction, EngineCfg, Metrics};
 
@@ -167,8 +168,17 @@ fn clamp01(v: f64) -> f64 {
 
 /// Score rápido: walk-forward + Monte Carlo. Coste: 2 backtests + un remuestreo.
 pub fn quick(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> Robustness {
-    let wfe = super::ops::wfe_of(bars, tmpl, params, cfg, dir);
-    let out = backtest::run_dir(bars, tmpl, params, cfg, dir);
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult, tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    quick_rule(bars, &rule, cfg)
+}
+
+pub fn quick_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
+    let wfe = super::ops::wfe_of_rule(bars, rule, cfg);
+    let out = backtest::run_rule(bars, rule, cfg).unwrap_or_default();
     let rets = metrics::equity_series(&out.trades, cfg.initial_balance, 500);
     let rets = super::ops::returns_of(&rets);
     let mc = super::ops::bootstrap_mc(&rets, 60, 20240);
@@ -188,18 +198,10 @@ pub fn quick(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, di
     }
 }
 
-/// Score avanzado: rápido + SPP + perfil de optimización. Más caro: se aplica
-/// solo a las finalistas.
-pub fn full(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> Robustness {
-    let mut r = quick(bars, tmpl, params, cfg, dir);
-    let core = super::ops::StrategyCore {
-        id: 0,
-        name: "candidata".into(),
-        template: tmpl,
-        params,
-        direction: dir,
-        bars: bars.to_vec(),
-    };
+pub fn full_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
+    let mut r = quick_rule(bars, rule, cfg);
+    let core = super::ops::StrategyCore::from_rule(
+        0, "candidata".into(), rule.clone(), bars.to_vec());
     let spp_result = super::ops::spp(&core, cfg);
     r.spp = spp_result.as_ref()
         .ok()
@@ -207,14 +209,8 @@ pub fn full(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir
         .map(|result| verdict_score(result["verdict"].as_str().unwrap_or("fail")))
         .unwrap_or(0.0);
     let train_cut = (bars.len() * 6 / 10).max(60).min(bars.len());
-    let profile_core = super::ops::StrategyCore {
-        id: core.id,
-        name: core.name.clone(),
-        template: core.template,
-        params: core.params,
-        direction: core.direction,
-        bars: bars[..train_cut].to_vec(),
-    };
+    let profile_core = super::ops::StrategyCore::from_rule(
+        core.id, core.name.clone(), rule.clone(), bars[..train_cut].to_vec());
     let profile_result = super::ops::opt_profile_all(&profile_core, cfg);
     r.perfil = match &profile_result {
         Ok(v) => v["profiles"].as_array().map(|profiles| {
@@ -233,7 +229,7 @@ pub fn full(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir
             !profiles.is_empty() && profiles.iter().all(|profile| profile["shape"] == "meseta")
         }).unwrap_or(false)
     }).unwrap_or(false);
-    let oos_trades = super::ops::wfe_oos_trade_count(bars, tmpl, params, cfg, dir);
+    let oos_trades = super::ops::wfe_oos_trade_count_rule(bars, rule, cfg);
     r.fallos = qualification_failures(r.wfe, oos_trades, mc_pass, spp_pass, profile_pass);
     if !mc_pass {
         r.fallos.retain(|failure| failure != "al menos una prueba Monte Carlo fallida");

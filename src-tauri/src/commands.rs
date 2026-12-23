@@ -13,6 +13,7 @@ use crate::engine::datastore::{self, Qfn};
 use crate::engine::tick_backtest::{self, TickBacktester};
 use crate::engine::ticks::{self, TickImportReport, TickStoreWriter};
 use crate::engine::genetic::{self, BuildConfig, BuildReporter};
+use crate::engine::rule::{Rule, MAX_ENTRY_CONDITIONS};
 use crate::engine::rules::Template;
 use crate::engine::types::{Bar, Direction, EngineCfg};
 use crate::export::{self, Platform};
@@ -25,6 +26,35 @@ pub struct AppState {
 pub static CANCEL_BUILD: AtomicBool = AtomicBool::new(false);
 
 fn now_ts() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
+
+/// Resumen de la regla común para la interfaz: condiciones en español con
+/// su contador N de 3. Una estrategia antigua de plantilla se presenta
+/// como su regla de 1 condición; una guardada inválida trae su error.
+fn rule_json(logic: Option<&str>, params: Option<&str>, template_id: Option<i64>,
+             direction: Direction) -> serde_json::Value {
+    match Rule::from_saved(logic, params, template_id, direction, None) {
+        Ok(rule) => serde_json::json!({
+            "direction": rule.direction.as_str(),
+            "summary": rule.summary_name(),
+            "nConditions": rule.conditions.len(),
+            "maxConditions": MAX_ENTRY_CONDITIONS,
+            "conditions": rule.conditions.iter().map(|c| serde_json::json!({
+                "kind": c.kind_key(),
+                "label": c.label_es(),
+                "description": c.description_es(),
+                "params": c.numeric_params(),
+                "condition": serde_json::to_value(c).unwrap_or(serde_json::Value::Null),
+            })).collect::<Vec<_>>(),
+            "exit": {
+                "slAtrMult": rule.exit.sl_atr_mult,
+                "tpAtrMult": rule.exit.tp_atr_mult,
+                "trailingAtrMult": rule.exit.trailing_atr_mult,
+            },
+            "rule": serde_json::to_value(&rule).unwrap_or(serde_json::Value::Null),
+        }),
+        Err(e) => serde_json::json!({ "error": e }),
+    }
+}
 
 // ── helpers DB ──────────────────────────────────────────────────────
 
@@ -550,9 +580,7 @@ struct TickBacktestPlan {
     strategy_id: i64,
     symbol_name: String,
     timeframe: String,
-    template: Template,
-    params: [f64; 3],
-    direction: Direction,
+    rule: Rule,
     cfg: EngineCfg,
     data_file_id: i64,
     ticks_path: String,
@@ -560,13 +588,13 @@ struct TickBacktestPlan {
 }
 
 fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestPlan, String> {
-    let (symbol_id, symbol_name, timeframe, template_id, params_json, direction_saved):
-        (i64, String, String, Option<i64>, Option<String>, Option<String>) = db
+    let (symbol_id, symbol_name, timeframe, template_id, params_json, logic_json, direction_saved):
+        (i64, String, String, Option<i64>, Option<String>, Option<String>, Option<String>) = db
         .query_row(
-            "select s.symbol_id, sy.name, s.timeframe, s.template_id, s.params, s.direction
+            "select s.symbol_id, sy.name, s.timeframe, s.template_id, s.params, s.logic, s.direction
              from strategies s join symbols sy on sy.id = s.symbol_id where s.id = ?1",
             q![strategy_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?
@@ -587,19 +615,17 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
              «Importar ticks MT5» y vuelve a probarlo"
         )
     })?;
-    let params: [f64; 3] = params_json
-        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-        .and_then(|v| v.get("p").and_then(|x| serde_json::from_value::<Vec<f64>>(x.clone()).ok()))
-        .and_then(|v| <[f64; 3]>::try_from(v).ok())
-        .unwrap_or([20.0, 50.0, 0.0]);
+    let cfg = cfg_for_symbol(db, strategy_id);
+    let rule = Rule::from_saved(
+        logic_json.as_deref(), params_json.as_deref(), template_id,
+        Direction::from_saved(direction_saved.as_deref()), Some(&cfg),
+    )?;
     Ok(TickBacktestPlan {
         strategy_id,
         symbol_name,
         timeframe,
-        template: Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross),
-        params,
-        direction: Direction::from_saved(direction_saved.as_deref()),
-        cfg: cfg_for_symbol(db, strategy_id),
+        rule,
+        cfg,
         data_file_id,
         ticks_path,
         n_ticks_dataset,
@@ -609,9 +635,7 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
 fn execute_tick_backtest(
     plan: &TickBacktestPlan,
 ) -> Result<tick_backtest::TickBacktestOutput, String> {
-    let mut engine = TickBacktester::new(
-        &plan.timeframe, plan.template, plan.params, &plan.cfg, plan.direction,
-    )?
+    let mut engine = TickBacktester::new_rule(&plan.timeframe, &plan.rule, &plan.cfg)?
     .collect_bars(true);
     ticks::read_tick_store_file(std::path::Path::new(&plan.ticks_path), &mut |tick| {
         engine.push_tick(tick);
@@ -624,9 +648,7 @@ fn persist_tick_backtest(
     plan: &TickBacktestPlan,
     resultado: tick_backtest::TickBacktestOutput,
 ) -> Result<serde_json::Value, String> {
-    let comparacion = tick_backtest::compare_with_bars(
-        &resultado, plan.template, plan.params, &plan.cfg, plan.direction,
-    );
+    let comparacion = tick_backtest::compare_with_bars_rule(&resultado, &plan.rule, &plan.cfg);
     let m = &resultado.output.metrics;
     db.execute(
         "insert into backtest_runs (strategy_id, data_file_id, engine_cfg,
@@ -657,7 +679,7 @@ fn persist_tick_backtest(
         "mode": "ticks",
         "symbol": plan.symbol_name,
         "timeframe": plan.timeframe,
-        "direction": plan.direction.as_str(),
+        "direction": plan.rule.direction.as_str(),
         "dataFileId": plan.data_file_id,
         "nTicks": resultado.n_ticks,
         "nTicksDataset": plan.n_ticks_dataset,
@@ -829,8 +851,12 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                    direction, status, robust_score, robust_detail)
                  values (?1, ?2, ?3, ?4, 'builder', ?5, ?6, ?9, 'active', ?7, ?8)",
                 q![s.name, config.symbol_id, config.timeframe, config.template_id,
-                   serde_json::json!({"template": format!("{:?}", s.tmpl), "direction": s.direction.as_str()}).to_string(),
-                   serde_json::json!({"p": s.params, "direction": s.direction.as_str()}).to_string(),
+                   s.rule.to_json().to_string(),
+                   serde_json::json!({
+                       "p": s.rule.as_template().map(|(_, p)| p).unwrap_or([0.0, 0.0, 0.0]),
+                       "direction": s.rule.direction.as_str(),
+                       "rule": s.rule,
+                   }).to_string(),
                    s.robust.score,
                    serde_json::json!({
                        "wfe": s.robust.wfe,
@@ -842,7 +868,7 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        "calificado": s.robust.calificado,
                        "datasetId": data_file_id,
                    }).to_string(),
-                   s.direction.as_str()],
+                   s.rule.direction.as_str()],
             )?;
             Ok(th.last_insert_rowid())
         };
@@ -1030,6 +1056,11 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
          where s.id = ?1").map_err(|e| e.to_string())?;
     let row = st.query_row(q![id], |r| {
         let equity_raw: Option<String> = r.get(16).ok();
+        let params_raw: Option<String> = r.get(18)?;
+        let logic_raw: Option<String> = r.get(19)?;
+        let direction = Direction::from_saved(r.get::<_, Option<String>>(20)?.as_deref());
+        let rule = rule_json(logic_raw.as_deref(), params_raw.as_deref(),
+            r.get::<_, Option<i64>>(5)?, direction);
         Ok(serde_json::json!({
             "id": r.get::<_, i64>(0)?,
             "name": r.get::<_, String>(1)?,
@@ -1037,9 +1068,10 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
             "timeframe": r.get::<_, String>(3)?,
             "status": r.get::<_, String>(4)?,
             "templateId": r.get::<_, Option<i64>>(5)?,
-            "direction": Direction::from_saved(r.get::<_, Option<String>>(20)?.as_deref()).as_str(),
-            "params": r.get::<_, Option<String>>(18)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or(serde_json::Value::Null),
-            "logic": r.get::<_, Option<String>>(19)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or(serde_json::Value::Null),
+            "direction": direction.as_str(),
+            "rule": rule,
+            "params": params_raw.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or(serde_json::Value::Null),
+            "logic": logic_raw.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or(serde_json::Value::Null),
             "metrics": {
                 "netProfit": r.get::<_, Option<f64>>(6)?,
                 "profitFactor": r.get::<_, Option<f64>>(7)?,
@@ -1071,19 +1103,13 @@ pub fn export_strategy(
 ) -> Result<serde_json::Value, String> {
     let plat = Platform::from_str(&platform).ok_or("plataforma no soportada: solo se exporta a MetaTrader 5 (MQL5)")?;
     let db = state.db.lock();
-    let (name, template_id, params_json, direction_saved): (String, Option<i64>, Option<String>, Option<String>) = db
-        .query_row("select name, template_id, params, direction from strategies where id = ?1", q![strategy_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    let (name, template_id, params_json, logic_json, direction_saved):
+        (String, Option<i64>, Option<String>, Option<String>, Option<String>) = db
+        .query_row("select name, template_id, params, logic, direction from strategies where id = ?1", q![strategy_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         }).optional().map_err(|e| e.to_string())?
         .ok_or("estrategia no encontrada")?;
     let direction = Direction::from_saved(direction_saved.as_deref());
-    let params: [f64; 3] = params_json
-        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-        .and_then(|v| v.get("p").and_then(|x| serde_json::from_value::<Vec<f64>>(x.clone()).ok()))
-        .and_then(|v| <[f64; 3]>::try_from(v).ok())
-        .unwrap_or([20.0, 50.0, 0.0]);
-    let tmpl = Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross);
-    let code = export::strategy_code(plat, &name, tmpl, params, direction);
     // la configuracion real con la que se corrio el backtest: los supuestos del
     // export tienen que ser los de verdad, no unos genericos
     let cfg_raw: Option<String> = db
@@ -1097,7 +1123,13 @@ pub fn export_strategy(
     let cfg: EngineCfg = cfg_raw
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let verificacion = export::verification(tmpl, params, &cfg, direction);
+    // la regla común manda; una antigua de plantilla hereda la salida de
+    // la configuración con la que se corrió su backtest
+    let rule = Rule::from_saved(
+        logic_json.as_deref(), params_json.as_deref(), template_id, direction, Some(&cfg),
+    )?;
+    let code = export::strategy_code_rule(plat, &name, &rule)?;
+    let verificacion = export::verification_rule(&rule, &cfg);
 
     drop(db);
     let db2 = state.db.lock();
@@ -1424,7 +1456,7 @@ pub fn analyze_strategy_risk(
         return Err("esta estrategia no tiene dataset cargado".into());
     }
     let bars = datastore::Qfn::read(std::path::Path::new(&bars_path)).map_err(|e| e.to_string())?;
-    ops::risk_profile(&bars, core.template, core.params, &cfg, core.direction)
+    ops::risk_profile_rule(&bars, &core.effective_rule(&cfg), &cfg)
 }
 
 #[tauri::command]
@@ -1683,6 +1715,50 @@ pub fn save_strategy_logic(
 }
 
 
+/// Guarda una regla común editada (1..=3 condiciones). La validación es la
+/// del núcleo: más de 3 condiciones se rechaza aquí igual que en el
+/// generador y el exportador, venga de donde venga.
+#[tauri::command(async)]
+pub fn save_strategy_rule(
+    state: State<AppState>,
+    strategy_id: i64,
+    rule: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let rule: Rule = serde_json::from_value(rule)
+        .map_err(|e| format!("la regla no se entiende: {e}"))?;
+    rule.validate()?;
+    let (dataset_path, data_file_id, engine_cfg) = {
+        let db = state.db.lock();
+        let (dataset_path, cfg_raw, data_file_id): (String, String, i64) = db
+            .query_row(
+                "select df.file_path, b.engine_cfg, b.data_file_id
+                 from strategies s
+                 join backtest_runs b on b.id = (
+                    select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
+                 join data_files df on df.id = b.data_file_id
+                 where s.id = ?1",
+                q![strategy_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or(format!(
+                "estrategia {strategy_id} sin dataset asociado: importa el CSV antes de editar"
+            ))?;
+        let cfg: EngineCfg = serde_json::from_str(&cfg_raw).unwrap_or_default();
+        (dataset_path, data_file_id, cfg)
+    };
+    let db = state.db.lock();
+    ops::save_logic_rule(
+        &db,
+        std::path::Path::new(&dataset_path),
+        data_file_id,
+        &engine_cfg,
+        strategy_id,
+        &rule,
+    )
+}
+
 // ── Historial de analisis ─────────────────────────────────────────────
 //
 // Cada analisis deja registro con su veredicto y sus metricas, para poder
@@ -1805,7 +1881,7 @@ pub fn run_retest(
         // 1) out-of-sample dentro de su propio mercado, en k periodos
         let k = periodos.unwrap_or(1).clamp(1, 12);
         let origen = match &core {
-            Ok(c) => match ops::retest_periods(&c.bars, c.template, c.params, &cfg, c.direction, k) {
+            Ok(c) => match ops::retest_periods_rule(&c.bars, &c.effective_rule(&cfg), &cfg, k) {
                 Ok(v) => {
                     // el primer periodo OOS es el que se muestra como "retest"
                     let primer = v["periodos"].as_array().and_then(|ps| ps.first().cloned());
@@ -1838,7 +1914,7 @@ pub fn run_retest(
         let mut veredictos: Vec<(String, String)> = Vec::new();
         for (sid, nombre, bars) in &mercados {
             let celda = match (core.as_ref(), bars) {
-                (Ok(c), Some(b)) => match ops::retest_on_market(b, c.template, c.params, &cfg, c.direction) {
+                (Ok(c), Some(b)) => match ops::retest_on_market_rule(b, &c.effective_rule(&cfg), &cfg) {
                     Ok(v) => serde_json::json!({
                         "symbolId": sid, "simbolo": nombre,
                         "verdict": v["verdict"], "nota": v["nota"],
@@ -1934,9 +2010,9 @@ pub fn run_optimizer(state: State<AppState>, strategy_id: i64, param_a: String, 
     let db = state.db.lock();
     let core = load_core(&db, strategy_id)?;
     let g = ops::run_grid(&core, &EngineCfg::default(), steps as usize, &kind)?;
-    let names = core.template.param_names();
-    let param_a = if names[0] == "—" { param_a } else { names[0].to_string() };
-    let param_b = if names[1] == "—" { param_b } else { names[1].to_string() };
+    let slots = ops::rule_param_slots(&core.rule);
+    let param_a = slots.first().map(|s| s.3.clone()).unwrap_or(param_a);
+    let param_b = slots.get(1).map(|s| s.3.clone()).unwrap_or(param_b);
     // historial: la mejor combinacion de la rejilla
     let best = g["best"].clone();
     let score = if kind == "wf" {
@@ -1979,14 +2055,17 @@ pub fn run_wfm(state: State<AppState>, strategy_id: i64, a: String, b: String, s
     let metricas = pick_metrics(&best, &["wfe", "a", "b"]);
 
     let cut = (core.bars.len() * 6 / 10).max(60);
-    let params = [
-        best["a"].as_f64().ok_or("la mejor celda WF no contiene el parámetro A")?.max(2.0),
-        best["b"].as_f64().ok_or("la mejor celda WF no contiene el parámetro B")?.max(2.0),
-        core.params[2],
-    ];
-    let is = crate::engine::backtest::run_dir(&core.bars[..cut], core.template, params, &cfg, core.direction);
+    let mut regla_best = core.effective_rule(&cfg);
+    let slots = crate::engine::ops::rule_param_slots(&regla_best);
+    if slots.len() >= 2 {
+        let a = best["a"].as_f64().ok_or("la mejor celda WF no contiene el parámetro A")?.max(2.0);
+        let b = best["b"].as_f64().ok_or("la mejor celda WF no contiene el parámetro B")?.max(2.0);
+        regla_best = crate::engine::ops::rule_with_param(&regla_best, 0, a).unwrap_or(regla_best);
+        regla_best = crate::engine::ops::rule_with_param(&regla_best, 1, b).unwrap_or(regla_best);
+    }
+    let is = crate::engine::backtest::run_rule(&core.bars[..cut], &regla_best, &cfg).unwrap_or_default();
     let oos_bars = &core.bars[cut..];
-    let oos = crate::engine::backtest::run_dir(oos_bars, core.template, params, &cfg, core.direction);
+    let oos = crate::engine::backtest::run_rule(oos_bars, &regla_best, &cfg).unwrap_or_default();
     let oos_years = match (oos_bars.first(), oos_bars.last()) {
         (Some(first), Some(last)) => {
             (last.time.saturating_sub(first.time) as f64 / 31_557_600.0).max(0.0)
@@ -2424,7 +2503,7 @@ pub fn get_strategy_chart(state: State<AppState>, strategy_id: i64) -> Result<se
         let cfg = cfg_for_symbol(&db, strategy_id);
         (core, cfg)
     };
-    let out = crate::engine::backtest::run_dir(&core.bars, core.template, core.params, &cfg, core.direction);
+    let out = crate::engine::backtest::run_rule(&core.bars, &core.effective_rule(&cfg), &cfg).unwrap_or_default();
     // velas muestreadas (hasta 400) y trades mapeados al índice de vela muestreada
     let step = (core.bars.len() / 400).max(1);
     let sampled: Vec<&Bar> = core.bars.iter().step_by(step).collect();

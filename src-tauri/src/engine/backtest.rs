@@ -19,9 +19,34 @@
 
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade};
 use super::metrics;
-use super::rules::{evaluate_dir, Signal, Template};
+use super::rule::{evaluate_rule, ExitManagement, Rule};
+use super::rules::{Signal, Template};
 
-/// Backtest de una estrategia en su dirección (compra o venta).
+/// Backtest de una regla común (H5): señales del evaluador incremental
+/// compartido con ticks y gestión de salida de la propia regla (SL/TP/
+/// trailing, que no cuentan como condiciones de entrada). Una regla
+/// inválida —por ejemplo, más de 3 condiciones— se rechaza aquí también.
+pub fn run_rule(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+) -> Result<BacktestOutput, String> {
+    rule.validate()?;
+    if bars.len() < 50 {
+        return Ok(BacktestOutput::default());
+    }
+    let signals = evaluate_rule(rule, bars)?;
+    let atr_vals = super::indicators::atr(bars, 14);
+    let mut cfg = cfg.clone();
+    cfg.sl_atr_mult = rule.exit.sl_atr_mult;
+    cfg.tp_atr_mult = rule.exit.tp_atr_mult;
+    cfg.trailing_atr_mult = rule.exit.trailing_atr_mult;
+    Ok(run_signals(bars, &signals, &atr_vals, &cfg))
+}
+
+/// Backtest de una plantilla histórica en su dirección (compra o venta).
+/// Equivale a la regla de una condición convertida, con la gestión de
+/// salida de la configuración, como antes de H5.
 pub fn run_dir(
     bars: &[Bar],
     tmpl: Template,
@@ -29,12 +54,13 @@ pub fn run_dir(
     cfg: &EngineCfg,
     dir: Direction,
 ) -> BacktestOutput {
-    if bars.len() < 50 {
-        return BacktestOutput::default();
-    }
-    let signals = evaluate_dir(tmpl, params, bars, cfg, dir);
-    let atr_vals = super::indicators::atr(bars, 14);
-    run_signals(bars, &signals, &atr_vals, cfg)
+    let mut rule = Rule::from_template(tmpl, params, dir);
+    rule.exit = ExitManagement {
+        sl_atr_mult: cfg.sl_atr_mult,
+        tp_atr_mult: cfg.tp_atr_mult,
+        trailing_atr_mult: cfg.trailing_atr_mult,
+    };
+    run_rule(bars, &rule, cfg).unwrap_or_default()
 }
 
 /// Compatibilidad: el backtest histórico era solo en largo.

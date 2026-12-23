@@ -49,9 +49,10 @@ pub fn contract(
         "estrategia": {
             "id": core.id,
             "nombre": core.name,
-            "regla": core.template.label(),
+            "regla": core.rule.summary_name(),
             "plantilla": format!("{:?}", core.template),
             "params": core.params,
+            "regla_comun": core.rule,
         },
         "datos": {
             "csv": csv_path.to_string_lossy(),

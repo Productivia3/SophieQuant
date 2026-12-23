@@ -14,6 +14,8 @@ export type Verdict = 'pending' | 'running' | 'pass' | 'fail'
 /** Dirección de la estrategia: compra (long) o venta (short). */
 export type Direction = 'long' | 'short'
 export type Platform = 'mql5' | 'ninjatrader' | 'tradestation' | 'multicharts' | 'jforex'
+import type { RuleSummary } from './rule'
+export type { RuleSummary }
 
 export interface SymbolRec {
   id: number
@@ -132,6 +134,8 @@ export interface StrategyRec {
   templateId: number | null
   /** Compra o venta; ausente en estrategias antiguas = compra. */
   direction?: Direction
+  /** Regla común H5: dirección + 1..3 condiciones + salida. */
+  rule?: RuleSummary
   origin: StrategyOrigin
   logic: unknown
   params: Record<string, unknown>
