@@ -728,7 +728,7 @@ pub fn export_strategy(
     strategy_id: i64,
     platform: String,
 ) -> Result<serde_json::Value, String> {
-    let plat = Platform::from_str(&platform).ok_or("plataforma no soportada en V1")?;
+    let plat = Platform::from_str(&platform).ok_or("plataforma no soportada: solo se exporta a MetaTrader 5 (MQL5)")?;
     let db = state.db.lock();
     let (name, template_id, params_json): (String, Option<i64>, Option<String>) = db
         .query_row("select name, template_id, params from strategies where id = ?1", q![strategy_id], |r| {
@@ -761,7 +761,7 @@ pub fn export_strategy(
     let db2 = state.db.lock();
     db2.execute(
         "insert into exports (strategy_id, platform, file_name) values (?1, ?2, ?3)",
-        q![strategy_id, format!("{platform}"), format!("{name}.{platform}")],
+        q![strategy_id, plat.as_str(), format!("{name}.{}", plat.extension())],
     ).map_err(|e| e.to_string())?;
     drop(db2);
     Ok(serde_json::json!({ "code": code, "verificacion": verificacion }))

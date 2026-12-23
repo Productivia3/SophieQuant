@@ -31,7 +31,7 @@ mágico.
 | **Laboratorio** | Métricas avanzadas, Monte Carlo de cartera y simulación de gestión de capital. |
 | **Editor sin código** | Edita la regla (3 plantillas que el motor ejecuta de verdad) y **recalcula la corrida**. |
 | **Análisis personalizado** | Ejecuta **tu** script de Python sobre la estrategia y sus barras, con un contrato versionado y salida validada. |
-| **Exportar código** | Genera un EA real para MetaTrader 4 y MetaTrader 5. |
+| **Exportar código** | Genera un EA real para MetaTrader 5 (MQL5). |
 
 ### Las tres ideas que la differentiating
 
@@ -133,8 +133,9 @@ python .claude/skills/replica-design/contrast.py replica/design/tokens.json   # 
   dependencias. Los dos avisos informativos aceptados (`glib`,
   `proc-macro-error`) vienen solo del stack GTK/Linux de Tauri y no se compilan
   en la entrega de Windows; están documentados en `src-tauri/audit.toml`.
-- Exportar código genera un EA **real** para MetaTrader: en MQL4 y MQL5, y solo
-  esas dos plataformas (no se anuncian las que no hay generador).
+- Exportar código genera un EA **real** para MetaTrader 5, en MQL5, y solo
+  esa plataforma (no se anuncian las que no hay generador). MT4 quedó
+  retirado por la decisión D4 (2026-12-23).
 
 ---
 
@@ -151,7 +152,7 @@ src-tauri/              motor en Rust
   src/engine/           backtest, métricas, indicadores, reglas, generador
                         genético, robustez, veredictos, datastore
   src/commands.rs       comandos Tauri (la API del motor)
-  src/export.rs         generadores de código MQL4/MQL5
+  src/export.rs         generador de código MQL5
   schema.sql            esquema SQLite (13 tablas + migraciones)
 e2e/                    tests de interfaz con Playwright + axe
 replica/                documentación de trabajo: mapa de referencia, arquitectura,

@@ -34,24 +34,21 @@ test.describe('F08 export', () => {
     expect(a11y.violations).toEqual([])
   })
 
-  test('F08-E2 las plataformas con export real generan código distinto', async ({ page }) => {
+  test('F08-E2 solo se ofrece MetaTrader 5 y el export es MQL5 (D4)', async ({ page }) => {
     await page.goto('/#/export')
     await page.locator('li button').first().click()
-    // solo se anuncian plataformas con generador real (MQL4 y MQL5)
-    const platforms = ['MetaTrader 5', 'MetaTrader 4']
-    const seen = new Set<string>()
-    for (const p of platforms) {
-      await page.getByRole('radio', { name: p }).click()
-      await page.getByRole('button', { name: /generar código/i }).click()
-      await expect(page.locator('pre')).toBeVisible({ timeout: 10_000 })
-      const code = await page.locator('pre').textContent()
-      expect(code, `código para ${p}`).toBeTruthy()
-      seen.add(code!)
-    }
-    expect(seen.size).toBeGreaterThanOrEqual(2)
-    // no se anuncian plataformas sin generador (no prometer lo que no existe)
-    for (const fantasma of ['NinjaTrader', 'TradeStation', 'MultiCharts', 'JForex']) {
+    // MT4 quedó retirado (D4): ni opción en la UI ni plataformas sin generador
+    await expect(page.getByRole('radio', { name: 'MetaTrader 5' })).toBeVisible()
+    for (const fantasma of ['MetaTrader 4', 'NinjaTrader', 'TradeStation', 'MultiCharts', 'JForex']) {
       await expect(page.getByRole('radio', { name: fantasma })).toHaveCount(0)
     }
+    await page.getByRole('button', { name: /generar código/i }).click()
+    await expect(page.locator('pre')).toBeVisible({ timeout: 10_000 })
+    const code = await page.locator('pre').textContent()
+    expect(code).toContain('MQL5')
+    expect(code).not.toContain('MQL4')
+    // la instrucción de guardado es solo .mq5
+    await expect(page.getByText(/archivo \.mq5/)).toBeVisible()
+    await expect(page.getByText(/\.mq4/)).toHaveCount(0)
   })
 })

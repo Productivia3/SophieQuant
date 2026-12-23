@@ -1,7 +1,7 @@
 # Hoja de ruta hacia SophieQuant 1.0
 
-**Versión del plan:** 1.1
-**Fecha:** 2026-12-22
+**Versión del plan:** 1.2
+**Fecha:** 2026-12-23
 **Objetivo:** una aplicación local para Windows que permita buscar, editar,
 evaluar y exportar estrategias Forex a MT5, y recomendar las que presenten
 mejores evidencias de robustez.
@@ -13,9 +13,10 @@ usuario; las pruebas de robustez sirven para explicar y ordenar candidatas, no
 para bloquear la exportación de una estrategia que ya superó los filtros de
 creación.
 
-La versión 1.1 traza el orden de trabajo en hitos (H0–H8) sobre las fases
-0–7 de la versión 1.0 e incorpora las decisiones D2, D3 y D5 aprobadas por
-Jesús el 2026-12-22:
+La versión 1.1 trazó el orden de trabajo en hitos (H0–H8) sobre las fases
+0–7 de la versión 1.0 e incorporó las decisiones D2, D3 y D5 aprobadas por
+Jesús el 2026-12-22. La versión 1.2 incorpora D4, D6 y D7, aprobadas el
+2026-12-23:
 
 - **D2:** los ticks bid/ask, las velas y el reporte de Strategy Tester de
   referencia saldrán del MT5 de Jesús. La entrega aún está pendiente (ver
@@ -25,8 +26,16 @@ Jesús el 2026-12-22:
 - **D5:** catálogo de 11 patrones de velas e indicadores previstos, con un
   máximo de 3 condiciones de entrada por estrategia.
 
-Las decisiones D1, D4, D6 y D7 no están aprobadas todavía y figuran como
-pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
+- **D4:** MT4 se retira ya de documentación, interfaz y código, sin esperar
+  a H7. Exportar produce solo MQL5 (`.mq5`); R5.3 queda hecho.
+- **D6:** sin Demo exploratoria temprana. La Demo va al final (H8), con un
+  mínimo de 8 semanas y 50 operaciones cerradas por estrategia antes de
+  darla por validada.
+- **D7:** herramienta personal, no producto publicable en 1.0. Licencia,
+  publicación, soporte e instalador firmado no son requisitos de la 1.0.
+
+La decisión D1 no está aprobada todavía y figura como pendiente en la tabla
+de decisiones; esta versión no la adopta en silencio.
 
 ## Estado y seguimiento (2026-12-22)
 
@@ -41,9 +50,9 @@ pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
   entrega de datos y reporte de MT5 (D2).
 - Pendientes de evidencia nativa en Windows: retest C5–C7 en Tauri y cierre
   de los bugs con arreglo sin retest (BUG-016/018/020).
-- El README aún no refleja estas cifras ni el alcance Windows/MT5; su
-  actualización es tarea de H0 y está sujeta a la decisión D4 sobre el
-  momento de retirar las menciones a MT4.
+- El README aún no refleja estas cifras ni todo el alcance Windows/MT5; su
+  actualización de cifras es tarea de H0. Las menciones a MT4 ya están
+  retiradas por D4 (2026-12-23).
 
 ## Alcance acordado
 
@@ -70,10 +79,10 @@ pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
 - **Robustez:** WFE/OOS, Monte Carlo, SPP, perfil de optimización y controles de
   overfitting con estados, resultados y motivos visibles. Los filtros de
   creación siguen siendo decisión del usuario.
-- **MT5:** exportación MQL5 únicamente; MetaTrader 4 queda fuera del alcance
-  (el momento de retirarlo de UI y documentación es la decisión D4, aún
-  pendiente). Validación de Strategy Tester y Demo en hedging y netting,
-  priorizando hedging.
+- **MT5:** exportación MQL5 únicamente; MetaTrader 4 quedó retirado de
+  documentación, interfaz y código por D4 (2026-12-23), sin esperar a H7.
+  Validación de Strategy Tester y Demo en hedging y netting, priorizando
+  hedging.
 - **Ejecución:** SophieQuant no se conecta a un broker ni opera en real. El EA
   exportado se prueba en MetaTrader Demo.
 - **Plataformas (D3):** aplicación local instalable en **Windows**. Linux
@@ -83,16 +92,22 @@ pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
   convierta en plataforma de producto. Se evitarán supuestos solo-Windows en
   el motor cuando hacerlo salga barato, sin convertirlo en gate. No se
   requiere conexión a un servicio remoto de SophieQuant.
+- **Herramienta personal (D7):** SophieQuant 1.0 es para uso personal de
+  Jesús en su Windows, no un producto publicable. No son requisitos de la
+  1.0 la licencia de distribución, la publicación, el soporte a terceros ni
+  el instalador firmado. El aviso de que no hay garantía de rentabilidad se
+  mantiene por honestidad en la interfaz y la documentación, no como trámite
+  legal de producto.
 - **Calibración (D2):** GBPUSD H1, 2018–2026, con ticks bid/ask, velas y
   reporte de Strategy Tester exportados del MT5 de Jesús, del mismo broker
   que se usará en el Probador de Estrategias. Broker, símbolo exacto, periodo
   disponible, zona horaria del servidor y estrategia de referencia del
   reporte están por concretar en la entrega; el reporte se guardará
   anonimizado, sin credenciales ni datos de cuenta sensibles.
-- **Prueba demo:** mínimo de 8 semanas y 50 operaciones cerradas por estrategia,
-  como en la versión 1.0. Si no se alcanza la muestra, la validación queda
-  inconclusa y se prolonga. La confirmación de este mínimo y una posible
-  Demo exploratoria temprana son la decisión D6, aún pendiente.
+- **Prueba demo (D6):** solo al final, en H8; no hay Demo exploratoria
+  temprana en hitos anteriores. Mínimo de 8 semanas y 50 operaciones
+  cerradas por estrategia antes de darla por validada. Si no se alcanza la
+  muestra, la validación queda inconclusa y se prolonga.
 
 ### Fuera del alcance de 1.0
 
@@ -103,7 +118,10 @@ pendientes en la tabla de decisiones; esta versión no las adopta en silencio.
   automática de todos los métodos en una sola búsqueda.
 - Acciones, futuros, proveedores de datos integrados y datos descargados por
   la aplicación.
-- MetaTrader 4, publicación en mercados de EAs y garantía de rentabilidad.
+- MetaTrader 4 (retirado por D4), publicación en mercados de EAs y garantía
+  de rentabilidad.
+- Publicación de SophieQuant como producto, licencia de distribución,
+  soporte a terceros e instalador firmado (D7: herramienta personal).
 - Otros indicadores/patrones no incluidos en el catálogo inicial; podrán
   añadirse en versiones posteriores sin reabrir el cierre de 1.0.
 - Estrategias con más de 3 condiciones de entrada (D5).
@@ -153,22 +171,22 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
 
 | Hito | Objetivo | Salida medible | Depende de / decisión |
 |---|---|---|---|
-| H0 | Integrar la rama de fixes y estrenar el CI | Rama integrada o PR con CI verde; README sin cifras contradictorias | Revisión de Jesús; D1 y D4 pendientes |
+| H0 | Integrar la rama de fixes y estrenar el CI | Rama integrada o PR con CI verde; README sin cifras contradictorias | Revisión de Jesús; D1 pendiente |
 | H1 | Retest nativo en Windows y deuda S2 | Cero casos manuales aplicables sin estado; ningún S2 «arreglado sin retest» | Equipo Windows y perfil QA |
 | H2 | Cerrar la línea base (Fase 0A) y avanzar R0.6 en paralelo (0B) | Gate 0A aprobado; entrega R0.6 concretada; ensayos MetaEditor y backup/restore registrados | D2 aprobada, entrega pendiente; D8 tras benchmark |
 | H3 | Motor long/short y modelo de órdenes (Fase 1) | Gate de Fase 1; contratos long/short verdes | R0.4 completo; D5 aprobada |
 | H4 | Ticks y paridad con MT5 (Fase 2), camino crítico | Gate de Fase 2: coincidencia trade a trade dentro de tolerancia | R0.6 entregado y R1.1–R1.3; D9 y D10 |
 | H5 | Lenguaje de reglas y búsqueda (Fase 3) | Gate de Fase 3; máximo 3 condiciones de entrada aplicado en todas partes | Fases 1 y 2; D5 aprobada |
 | H6 | Robustez sin falsos PASS (Fase 4) | Gate de Fase 4 | R2.5–R2.7 y Fase 3 para el cierre |
-| H7 | Exportación MT5 equivalente (Fase 5) | Gate de Fase 5: `.mq5` compila limpio y replica las reglas | Fases 1 y 3, R2.6–R2.7; D4 pendiente |
-| H8 | Demo y cierre 1.0 en Windows (Fases 6 y 7) | Gate de salida 1.0 | Fases 4 y 5; D6 y D7 pendientes |
+| H7 | Exportación MT5 equivalente (Fase 5) | Gate de Fase 5: `.mq5` compila limpio y replica las reglas | Fases 1 y 3, R2.6–R2.7; D4 aprobada y ejecutada (R5.3 hecho) |
+| H8 | Demo y cierre 1.0 en Windows (Fases 6 y 7) | Gate de salida 1.0 | Fases 4 y 5; D6 y D7 aprobadas |
 
 ### Orden interno por hito
 
 - **H0:** revisión del parche por Jesús y comparación con su
   `src/data/parity.json` local de Windows; decisión D1 de push/PR; primera
   ejecución del CI; actualización del README (cifras 94/116 y alcance
-  Windows/MT5), con el alcance de esa limpieza sujeto a D4.
+  Windows/MT5). MT4 ya retirado por D4.
 - **H1:** repetir C5, C6 y C7 en Tauri/Windows con perfil QA (R0.3); retest
   de BUG-016, BUG-018 y BUG-020; clasificar el resto de casos de
   `PRUEBAS_MANUALES.md` como pasa/falla/bloqueado/no aplica.
@@ -212,13 +230,16 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   máximo de 3 condiciones de entrada; R5.2 lotaje/riesgo/límites/SL/TP/
   trailing; R5.6 hash, supuestos y checklist por export; R5.4 compilación
   de cada fixture en MetaEditor y Tester con ticks reales; R5.5 hedging y
-  netting. R5.3, retirar MT4, se ejecuta en el momento que decida D4.
-- **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación
-  (mínimo vigente: 8 semanas y 50 cierres por estrategia, pendiente de
-  confirmación en D6); R7.1 instalador Windows; R7.3 backup/restore cerrado
-  (ensayado en H2); R7.4 artefactos versionados con hashes, en la forma que
-  decida D7; R7.5 cero S1/S2 abiertos y gates completos o excepción
-  firmada. R7.2 queda diferida por D3 y no bloquea el cierre.
+  netting. R5.3, retirar MT4, ya está hecho por D4 (2026-12-23) y no es
+  trabajo de este hito.
+- **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
+  solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
+  8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador
+  Windows de uso personal; R7.3 backup/restore cerrado (ensayado en H2);
+  R7.4 artefactos versionados con hashes para uso personal (D7: sin
+  licencia de distribución, publicación, soporte ni firma como requisitos);
+  R7.5 cero S1/S2 abiertos y gates completos o excepción firmada. R7.2
+  queda diferida por D3 y no bloquea el cierre.
 
 ### Camino crítico y carriles paralelos
 
@@ -391,7 +412,7 @@ PASS; la recomendación no se confunde con garantía de rentabilidad.
 |---|---|---|
 | R5.1 | Generar MQL5 desde la representación común para todos los indicadores, patrones, long/short y salidas del alcance, respetando el máximo de 3 condiciones de entrada. | Test de contrato comprueba que cada nodo de regla tiene traducción; funciones no traducibles impiden exportar e identifican el nodo. |
 | R5.2 | Implementar lotaje fijo/riesgo porcentual, límites de volumen, SL/TP, trailing y gestión de órdenes. | EA y motor producen la misma decisión para escenarios de referencia; se incluyen hedging y netting, priorizando hedging. |
-| R5.3 | Quitar MT4 del flujo de usuario y de los claims/documentación de 1.0, en el momento que decida D4. | No hay selección MT4 en UI ni instrucciones que prometan soporte MT4; la regresión confirma que exportar produce solo `.mq5`. |
+| R5.3 | ~~Quitar MT4 del flujo de usuario y de los claims/documentación de 1.0~~ **Hecho el 2026-12-23 por D4**, sin esperar a esta fase: generador MQL4 eliminado, sin opción MT4 en UI ni en documentación de usuario. | No hay selección MT4 en UI ni instrucciones que prometan soporte MT4; la regresión (Rust y e2e F08-E2) confirma que exportar produce solo MQL5/`.mq5` y que `mql4`/`mt4` se rechazan. |
 | R5.4 | Compilar cada fixture exportado con MetaEditor y ejecutar el EA en Strategy Tester con ticks reales. | Cero errores y warnings en el código generado; dirección/operaciones y comportamiento de órdenes comparados con los resultados de SophieQuant. Cualquier warning de herramienta/dependencia se documenta y justifica. |
 | R5.5 | Probar hedge y netting en MT5 Tester y Demo con el mismo conjunto de órdenes. | Casos de entrada, cierre, reversión, SL, TP, trailing, rechazo por volumen y reinicio del EA cumplen los resultados esperados en ambos modos. |
 | R5.6 | Incorporar una verificación del EA y una checklist de supuestos antes de exportar. | Cada export incluye hash de estrategia/configuración, versión del motor, símbolo, timeframe y advertencias; no afirma que el bot vaya a ser rentable. |
@@ -403,7 +424,8 @@ no hay diferencias críticas de dirección, tamaño ni gestión de órdenes.
 
 **Dependencias:** Fases 4 y 5.
 **Tamaño estimado:** L de ingeniería + mínimo 8 semanas de observación
-(mínimo vigente de la versión 1.0, pendiente de confirmación en D6).
+(mínimo confirmado por D6 el 2026-12-23). Esta fase es el único sitio de la
+Demo: no hay Demo exploratoria temprana en fases o hitos anteriores.
 
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
@@ -416,8 +438,8 @@ no hay diferencias críticas de dirección, tamaño ni gestión de órdenes.
 **Gate de fase:** se puede marcar una estrategia como «validada en Demo» solo con
 8 semanas, 50 cierres, cero errores críticos y discrepancias dentro de tolerancia.
 Un resultado negativo es un resultado válido de QA, no un fallo del test.
-Una posible Demo exploratoria temprana, sin valor de gate, no está adoptada:
-es parte de la decisión D6, pendiente.
+No hay Demo exploratoria temprana (D6): la observación en Demo empieza en
+esta fase, al final, y su reloj de 8 semanas/50 cierres no se adelanta.
 
 ### Fase 7 — Instalador Windows y cierre 1.0
 
@@ -429,12 +451,13 @@ es parte de la decisión D6, pendiente.
 | R7.1 | Crear build instalable local para Windows; SophieQuant no depende de una API o servidor remoto propio. | Instalar, iniciar, importar un dataset, ejecutar una búsqueda y recuperar resultados en Windows sin entorno de desarrollo. |
 | R7.2 | **Diferida por D3:** app nativa Linux y MT5 bajo Wine. No forma parte de la 1.0 ni bloquea su cierre; se reabriría solo con una decisión explícita de dar salida a Linux. | Sin criterio de salida en la 1.0. Si se reabre, se definirá entonces el equipo, la distribución y el smoke test. |
 | R7.3 | Verificar migración/backup/restore de SQLite y datasets. | Restaurar una copia en una instalación limpia reproduce banco, datos y resultados; migraciones preservan datos de la versión anterior. |
-| R7.4 | Preparar artefactos versionados para Windows con hashes, requisitos, guía y limitaciones conocidas, en la forma que decida D7 (herramienta personal o producto publicable). | Artefacto Windows instalable; hash verificable; guía explica importar ticks, configurar MT5 y ejecutar Demo con seguridad. |
-| R7.5 | Cerrar defectos y fijar soporte de 1.0. | Suite automatizada completa verde, cero bugs S1/S2 abiertos, checklist manual aplicable cerrada y matriz de funcionalidades de 1.0 completa o con excepción firmada. |
+| R7.4 | Preparar artefactos versionados para Windows con hashes, requisitos, guía y limitaciones conocidas, para uso personal (D7). Sin licencia de distribución, publicación, soporte a terceros ni instalador firmado como requisitos de 1.0. | Artefacto Windows instalable en el equipo de Jesús; hash verificable; guía explica importar ticks, configurar MT5 y ejecutar Demo con seguridad, con el aviso de no garantía de rentabilidad. |
+| R7.5 | Cerrar defectos de la 1.0 personal (sin compromiso de soporte a terceros, D7). | Suite automatizada completa verde, cero bugs S1/S2 abiertos, checklist manual aplicable cerrada y matriz de funcionalidades de 1.0 completa o con excepción firmada. |
 
 **Gate de salida 1.0:** se cumplen las reglas de aceptación, el instalador
-Windows pasa smoke tests, MT5 compile/test/demo tiene evidencia y las
-limitaciones quedan publicadas.
+Windows de uso personal pasa smoke tests, MT5 compile/test/demo tiene
+evidencia y las limitaciones quedan escritas en la guía. Publicar el
+producto, licenciarlo o dar soporte no forman parte del gate (D7).
 
 ## Dependencias principales
 
@@ -482,10 +505,10 @@ Fases 0–6
 | D1 | Subir la rama de fixes y abrir PR, o seguir en local | **Pendiente.** Jesús decidió el 2026-12-21 revisar en local antes de cualquier push | H0 |
 | D2 | Origen de ticks, velas y reporte MT5 de R0.6 | **Aprobada el 2026-12-22:** salen del MT5 de Jesús, que puede pasar el reporte. Entrega pendiente; broker, símbolo, periodo, zona horaria y estrategia de referencia por concretar; reporte anonimizado | H4 (gate 0B) |
 | D3 | Plataformas de la 1.0 | **Aprobada el 2026-12-22:** solo Windows de momento; Linux diferido fuera del alcance actual | Alcance, H2 y H8 |
-| D4 | Momento de retirar MT4 de documentación, UI y código | **Pendiente** | H0 (documentación) y H7/R5.3 (código) |
+| D4 | Momento de retirar MT4 de documentación, UI y código | **Aprobada el 2026-12-23:** fuera ya, también el código, sin esperar a H7. Ejecutada: R5.3 hecho, exportar solo MQL5/`.mq5` | — (cerrada) |
 | D5 | Catálogo de reglas y complejidad por estrategia | **Aprobada el 2026-12-22:** 11 patrones actuales e indicadores previstos; máximo 3 condiciones de entrada por estrategia, sin contar SL/TP/trailing | H3 (diseño de regla) y H5 |
-| D6 | Demo exploratoria temprana y confirmación del mínimo de 8 semanas/50 cierres | **Pendiente.** El mínimo de la versión 1.0 sigue vigente hasta que se decida | Antes de H8; la exploratoria, si se aprueba, al final de H7 |
-| D7 | Herramienta personal o producto publicable, con licencia y aviso legal si procede | **Pendiente** | H8/R7.4 |
+| D6 | Demo exploratoria temprana y confirmación del mínimo de 8 semanas/50 cierres | **Aprobada el 2026-12-23:** sin Demo exploratoria temprana; la Demo va al final (H8) con mínimo de 8 semanas y 50 operaciones cerradas por estrategia | H8 |
+| D7 | Herramienta personal o producto publicable | **Aprobada el 2026-12-23:** herramienta personal, no producto publicable en 1.0; fuera licencia/publicación/soporte/instalador firmado como requisitos, con aviso de no garantía por honestidad | H8/R7.4 |
 | D8 | Presupuesto de CPU/RAM/tiempo en Windows y tamaño máximo operativo de datasets tick | **Pendiente** de las mediciones del benchmark | Cierre de H2/R0.5 |
 | D9 | Tolerancias numéricas de paridad MT5 | **Pendiente** de la primera calibración trade a trade | H4/R2.6 |
 | D10 | Zona horaria del servidor y sesiones del broker para la muestra de referencia | **Pendiente** de registrar junto a la entrega D2 | H4 |

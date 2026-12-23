@@ -88,7 +88,7 @@ create index if not exists idx_bt_build on backtest_runs(build_id);
 create table if not exists exports (
   id integer primary key,
   strategy_id integer not null references strategies(id) on delete cascade,
-  platform text not null check (platform in ('mql4','mql5','ninjatrader','tradestation','multicharts','jforex')),
+  platform text not null check (platform in ('mql5','ninjatrader','tradestation','multicharts','jforex')),
   file_name text,
   generated_at integer not null default (unixepoch()),
   checksum text

@@ -11,7 +11,7 @@ export type RobustnessTest =
   | 'monte_carlo' | 'wf_optimization' | 'wf_matrix'
   | 'spp' | 'optimization_profile' | 'oos_check' | 'mc_portfolio'
 export type Verdict = 'pending' | 'running' | 'pass' | 'fail'
-export type Platform = 'mql4' | 'mql5' | 'ninjatrader' | 'tradestation' | 'multicharts' | 'jforex'
+export type Platform = 'mql5' | 'ninjatrader' | 'tradestation' | 'multicharts' | 'jforex'
 
 export interface SymbolRec {
   id: number

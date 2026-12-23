@@ -60,19 +60,19 @@ la evidencia.
 | R4.6 | Invalidar resultados al cambiar estrategia/dataset/motor/fórmula | Tests de hash y caché | Cambiar config y verificar UI | Parcial: parte de invalidación ya existe |
 | R5.1 | Export MQL5 para cada regla soportada | Test de traducción por nodo | Compilar cada fixture en MetaEditor | Parcial: export actual existe; cobertura del alcance pendiente |
 | R5.2 | Lotaje, riesgo, límites, SL/TP/trailing y órdenes | Comparación de decisiones motor/EA | MT5 Tester en ambos modos | Pendiente |
-| R5.3 | Retirar MT4 del alcance y UI | Test de ausencia de opciones MT4 | Verificar navegación/guía | Pendiente |
+| R5.3 | Retirar MT4 del alcance, UI, documentación y código (D4, 2026-12-23) | Regresión Rust (`exportar_produce_solo_mql5`, `mql4`/`mt4` rechazados) y e2e F08-E2 (sin opción MT4, guardado solo `.mq5`) | Verificar navegación/guía | Hecho |
 | R5.4 | Compilación limpia y Strategy Tester ticks reales | Fixtures y artefactos `.mq5` | MetaEditor + Tester | Bloqueado por R2/R5.1 |
 | R5.5 | Hedging y netting en Tester y Demo | Tests de modelo/order management | MT5 Tester/Demo | Pendiente |
 | R5.6 | Checklist, hash y supuestos del EA exportado | Test de metadatos/checklist | Revisar export real | Parcial |
 | R6.1 | Checklist manual de escritorio completa | Suites automatizadas verdes | Todos los casos aplicables de `PRUEBAS_MANUALES.md` | Parcial |
-| R6.2 | 8 semanas y 50 operaciones Demo por estrategia | Validación de evidencia/registro | Monitorización manual en MT5 Demo | Pendiente |
+| R6.2 | 8 semanas y 50 operaciones Demo por estrategia, solo al final en H8 y sin Demo exploratoria temprana (D6) | Validación de evidencia/registro | Monitorización manual en MT5 Demo | Pendiente |
 | R6.3 | Cero errores críticos/discrepancias no explicadas en Demo | Test de logs/diff | Revisar Experts/Journal y trades | Pendiente |
 | R6.4 | Evidencia Demo anonimizada y reproducible | Test de manifiesto/hash | Informes sin credenciales | Pendiente |
 | R6.5 | Cambios de estrategia reinician validaciones | Test de versionado | Repetir flujo después de editar | Pendiente |
 | R7.1 | Instalador local Windows sin servidor SophieQuant | Smoke test Windows | Instalar en entorno limpio | Pendiente |
 | R7.2 | App Linux nativa + MT5 Wine | — | — | Excluido de la 1.0: Linux diferido por D3 (2026-12-22) |
 | R7.3 | Backup/restore y migración de SQLite/datasets | Tests de migración/restore | Instalación limpia y recuperación | Pendiente |
-| R7.4 | Release GitHub versionada, hashes y documentación | CI verifica artefactos/hashes | Descargar e instalar artefactos | Pendiente |
+| R7.4 | Artefactos Windows versionados para uso personal, hashes y documentación (D7: sin publicación/licencia/soporte/firma como requisitos) | CI verifica artefactos/hashes | Instalar artefactos en el equipo de Jesús | Pendiente |
 | R7.5 | Sin S1/S2 abiertos y gates completos | CI completa | Checklist, bugs y excepciones aprobadas | Pendiente |
 
 ## Funcionalidades fuera de alcance 1.0
@@ -80,7 +80,8 @@ la evidencia.
 La matriz de comparación completa permanece en `replica/features.csv`; esta
 lista es el resumen de alcance aprobado, no un registro de bugs:
 
-- Linux (diferido por D3), MT4, macOS, ejecución real/broker, acciones/futuros y proveedores integrados.
+- Linux (diferido por D3), MT4 (retirado por D4), macOS, ejecución real/broker, acciones/futuros y proveedores integrados.
+- Publicación como producto, licencia de distribución, soporte a terceros e instalador firmado (D7: herramienta personal).
 - Búsqueda batch de todos los símbolos/métodos, datos descargados por la app y
   ejecución de estrategias desde SophieQuant.
 - Indicadores y patrones que no aparecen en `ROADMAP_FINAL.md`.

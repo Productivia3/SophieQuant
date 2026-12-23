@@ -38,7 +38,7 @@ Leyenda: e2e = Playwright sobre la UI web · Rust = unit/integration test del mo
 | F07-H1 | portfolio | happy | S18 → S19 | correlación y equity combinada | e2e | ✓ |
 | F08-H1 | exportar | happy | S22: estrategia → MT5 → "Generar código" | pre con código | e2e | ✓ |
 | F08-E1 | exportar | edge: sin estrategia | click Generar sin selección | botón disabled | e2e | ✓ |
-| F08-E2 | exportar | edge: plataformas anunciadas | generar en MT4 y MT5 | código coherente con la plataforma seleccionada | e2e | ✓ |
+| F08-E2 | exportar | edge: plataformas anunciadas | abrir Exportar y generar | solo se ofrece MetaTrader 5 (MT4 retirado, D4); el código es MQL5 y se guarda como `.mq5` | e2e | ✓ |
 | F08-N1 | exportar | negative: id inexistente | command Tauri con id=999999 | error `estrategia no encontrada`, sin export parcial | Tauri | ✓ (solo quedó el registro de la exportación válida) |
 | F08-H3 | exportar | happy: export nativo | generar MT5 desde estrategia del banco | código y verificación; command termina | Tauri | ✓ (código generado, 2046 caracteres) |
 | F09-H1 | data manager | happy | S20 → "Importar histórico" | abre el Gestor de datos; no simula una descarga | e2e | ✓ |

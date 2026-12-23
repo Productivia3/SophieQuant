@@ -8,7 +8,7 @@
   "layout": {
     "puntuacion": 17.8
   },
-  "fecha": "21-12-2026",
+  "fecha": "23-12-2026",
   "generado_por": "scripts/generar-paridad.py (parity.py sobre replica/features.csv)",
   "funciones_contadas": 51,
   "cadena_validacion": [
@@ -61,7 +61,7 @@
       "estado": "real"
     },
     {
-      "paso": "Exportar a MQL4/MQL5",
+      "paso": "Exportar a MQL5",
       "estado": "real"
     },
     {

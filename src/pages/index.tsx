@@ -921,11 +921,11 @@ export function S20Data() {
 
 /* ───────────────────────── S22 · Export ────────────────────────── */
 
-// Solo se anuncian plataformas con export real. El motor emite MQL4 y MQL5;
-// anadir mas plataformas sin generador seria prometer algo que no existe.
+// Solo se anuncia la plataforma con export real: MetaTrader 5 (MT4 quedó
+// retirado por D4). Anadir mas plataformas sin generador seria prometer
+// algo que no existe.
 const platforms: Array<{ key: Platform; label: string; note: string }> = [
   { key: 'mql5', label: 'MetaTrader 5', note: 'El mismo EA sirve en cuentas hedge y netting: el modo lo fija la cuenta del broker.' },
-  { key: 'mql4', label: 'MetaTrader 4', note: 'EA clásico con OnTick y gestión de posición.' },
 ]
 
 export function S22Export() {
@@ -991,7 +991,7 @@ export function S22Export() {
           </div>
           <p className="mt-2 text-xs text-muted">{platforms.find(p => p.key === platform)?.note}</p>
           <p className="mt-1 text-xs text-muted">
-            Solo hay export real para MetaTrader. No se anuncian otras plataformas hasta que
+            Solo hay export real para MetaTrader 5. No se anuncian otras plataformas hasta que
             haya un generador de verdad: es preferible a devolver un hueco.
           </p>
 
@@ -1031,7 +1031,7 @@ export function S22Export() {
                 </div>
               )}
               <p className="mt-2 text-xs text-muted">
-                Copia el código y guárdalo como archivo .mq4 o .mq5 para abrirlo en MetaEditor.
+                Copia el código y guárdalo como archivo .mq5 para abrirlo en MetaEditor.
               </p>
             </>
           ) : (

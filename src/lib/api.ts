@@ -669,7 +669,7 @@ export const api = {
           'Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.',
           'El backtest es en largo y de posicion fija: no anadas gestion de capital al EA.',
         ],
-        plataforma: 'MetaTrader 4/5',
+        plataforma: 'MetaTrader 5',
         documento: 'replica/export-verificacion.md',
       },
     }
@@ -1630,7 +1630,7 @@ export interface PortfolioMcResult {
 // stub de generación de código (Fase 1: MQL5 real vendrá del Rust core)
 function genStubCode(platform: Platform, name: string): string {
   const guard = `// SophieQuant export — ${platform.toUpperCase()} (stub de build V1)\n// Estrategia: ${name}\n`
-  if (platform === 'mql5' || platform === 'mql4') {
+  if (platform === 'mql5') {
     return guard + `
 #property strict
 // inputs generados

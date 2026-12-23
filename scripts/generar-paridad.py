@@ -49,7 +49,7 @@ CADENA_VALIDACION = [
     {"paso": "Perfil de optimización", "estado": "real"},
     {"paso": "Cartera y correlación", "estado": "real"},
     {"paso": "Laboratorio de análisis", "estado": "real"},
-    {"paso": "Exportar a MQL4/MQL5", "estado": "real"},
+    {"paso": "Exportar a MQL5", "estado": "real"},
     {"paso": "Editar estrategia sin código (guardado real)", "estado": "real"},
 ]
 

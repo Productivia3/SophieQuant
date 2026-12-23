@@ -76,7 +76,7 @@ Si es la primera vez, sigue este orden:
 4. Abre el **Banco de estrategias** y entra en las estrategias generadas.
 5. Calcula y revisa los veredictos de robustez. Repite pruebas fuera de la
    muestra original cuando tengas datos adecuados.
-6. Solo si entiendes los resultados, genera código para MT4 o MT5.
+6. Solo si entiendes los resultados, genera código para MT5.
 7. Compara el código en MetaTrader usando el probador y, después, una cuenta
    demo. No lo pongas directamente en una cuenta real.
 
@@ -361,18 +361,15 @@ en esta versión; no lo uses como importador general de datos de mercado.
 
 1. Abre **Exportar código fuente**.
 2. Selecciona una estrategia del banco.
-3. Elige **MetaTrader 5** o **MetaTrader 4**.
+3. La plataforma de destino es **MetaTrader 5** (es la única que se exporta).
 4. Pulsa **Generar código**.
 5. Lee la sección **Verificación antes de fiarte del EA**. Revisa sus supuestos,
    parámetros y checklist.
-6. Copia el código mostrado y guárdalo manualmente desde el Bloc de notas:
-   - Para MT5, usa una extensión `.mq5`.
-   - Para MT4, usa una extensión `.mq4`.
-   - En el Bloc de notas, elige **Guardar como tipo: Todos los archivos** para
-     evitar que se añada `.txt` al final.
-7. Abre MetaTrader y su MetaEditor, coloca el archivo en la carpeta `MQL5\Experts`
-   (MT5) o `MQL4\Experts` (MT4), compílalo y pruébalo con el probador de
-   estrategias.
+6. Copia el código mostrado y guárdalo manualmente desde el Bloc de notas
+   con extensión `.mq5`. En el Bloc de notas, elige **Guardar como tipo:
+   Todos los archivos** para evitar que se añada `.txt` al final.
+7. Abre MetaTrader 5 y su MetaEditor, coloca el archivo en la carpeta
+   `MQL5\Experts`, compílalo y pruébalo con el probador de estrategias.
 8. Compara las operaciones y resultados con el backtest. Si no coinciden,
    detente e investiga la diferencia. Prueba después en demo.
 
@@ -402,7 +399,7 @@ al generar el EA antes de comparar resultados o plantearte usarlo.
 | **Laboratorio** | Ver análisis agregados, historial y simulaciones. | Para consultar las estrategias del banco. |
 | **Datos** | Ver símbolos e históricos registrados. | Para consultar los datos cargados; usa «Importar histórico» para añadir un CSV. |
 | **Gestor de datos** | Importar CSV, crear temporalidades mayores y exportar datasets. | Para preparar históricos. |
-| **Exportar código** | Generar código MetaTrader 4 o 5. | Solo después de validar la estrategia y revisar supuestos. |
+| **Exportar código** | Generar código MetaTrader 5. | Solo después de validar la estrategia y revisar supuestos. |
 | **Ajustes** | Modificar los metadatos de mercado que usa el motor. | Solo si sabes los valores de tu bróker. |
 | **Paridad / Sistema de diseño** | Pantallas de información y diseño del propio producto. | No son necesarias para el uso de trading. |
 

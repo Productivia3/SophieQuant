@@ -126,7 +126,7 @@ veredictos y otras funciones nativas pueden estar bloqueadas allí por diseño.
 | ID | Tarea | Resultado esperado | Estado / notas |
 |---|---|---|---|
 | G1 | En **Exportar código**, generar código para MT5 desde una estrategia de prueba. | Aparece código no vacío y la verificación explica los supuestos y comprobaciones pendientes. El código no se instala ni se activa por sí mismo. | |
-| G2 | Repetir G1 para MT4. | Se genera el formato correspondiente a MT4, distinto del de MT5, y se puede copiar/guardar manualmente con extensión adecuada. | |
+| G2 | Comprobar que no se ofrece MT4 (D4). | En **Exportar código** la única plataforma es MetaTrader 5; no hay opción MT4 y la instrucción de guardado es solo `.mq5`. | |
 | G3 | Abrir el fichero en MetaEditor y compilarlo, si MetaTrader está instalado. | La compilación no tiene errores. Si hay advertencias, se anotan; después se compara en el probador con supuestos equivalentes. No ejecutar en una cuenta real. | |
 | G4 | En **Ajustes**, consultar los metadatos de un símbolo y modificar un valor solo en la copia de prueba. | Los campos visibles corresponden al símbolo; el valor se valida y persiste tras volver a abrir la pantalla. Valores incorrectos se rechazan o notifican. | |
 | G5 | Abrir **Paridad** y **Sistema de diseño**. | Ambas pantallas cargan sin errores de interfaz, desbordamientos ni valores rotos. Si una sección informa que la comparación no está disponible, lo expresa claramente. | |
