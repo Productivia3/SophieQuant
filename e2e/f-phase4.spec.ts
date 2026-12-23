@@ -138,16 +138,20 @@ test.describe('S24 Laboratorio', () => {
 test.describe('sidebar móvil (BUG-005)', () => {
   test.use({ viewport: { width: 480, height: 800 } })
 
-  /** caja x del nav: espera implícita a que la transición del drawer termine */
-  async function navX(page: import('@playwright/test').Page): Promise<number> {
-    for (let i = 0; i < 8; i++) {
-      const box = await page.locator('nav[aria-label="Módulos"]').boundingBox()
-      // en drawer abierto x>=0; en cerrado x<0 — asentar: 2 lecturas consecutivas iguales
-      const box2 = await page.locator('nav[aria-label="Módulos"]').boundingBox()
-      if (box && box2 && box.x === box2.x) return box.x
-      await page.waitForTimeout(120)
+  /**
+   * Espera a que el drawer llegue a su sitio: abierto x≈0, cerrado x<0.
+   * No vale leer la caja una vez: la transición tarda y en CI la primera
+   * lectura puede caer a mitad de camino (x=-216) o a un pelo del final
+   * (x=-0,00002). Se sondea hasta que se cumple, con margen de 1px.
+   */
+  async function esperaDrawer(page: import('@playwright/test').Page, abierto: boolean) {
+    const navX = async () =>
+      (await page.locator('nav[aria-label="Módulos"]').boundingBox())?.x ?? Number.NaN
+    if (abierto) {
+      await expect.poll(navX, { timeout: 5_000 }).toBeGreaterThanOrEqual(-1)
+    } else {
+      await expect.poll(navX, { timeout: 5_000 }).toBeLessThan(-1)
     }
-    return (await page.locator('nav[aria-label="Módulos"]').boundingBox())?.x ?? 0
   }
 
   test('X-BUG005-1 hamburger abre drawer, enlace navega y cierra', async ({ page }) => {
@@ -155,25 +159,25 @@ test.describe('sidebar móvil (BUG-005)', () => {
     const burger = page.getByRole('button', { name: /abrir menú de módulos/i })
     await expect(burger).toBeVisible()
     await expect(burger).toHaveAttribute('aria-expanded', 'false')
-    expect(await navX(page)).toBeLessThan(0)
+    await esperaDrawer(page, false)
     await burger.click()
     await expect(burger).toHaveAttribute('aria-expanded', 'true')
-    expect(await navX(page)).toBeGreaterThanOrEqual(0)
+    await esperaDrawer(page, true)
     await expect(page.getByTestId('nav-overlay')).toBeVisible()
     await page.getByRole('link', { name: /banco/i }).click()
     await expect(page).toHaveURL(/\/\#\/bank/)
     // tras navegar el drawer se cierra
     await expect(burger).toHaveAttribute('aria-expanded', 'false')
-    expect(await navX(page)).toBeLessThan(0)
+    await esperaDrawer(page, false)
     await expect(page.getByTestId('nav-overlay')).toBeHidden()
   })
 
   test('X-BUG005-2 overlay cierra el drawer sin navegar', async ({ page }) => {
     await page.goto('/#/')
     await page.getByRole('button', { name: /abrir menú de módulos/i }).click()
-    expect(await navX(page)).toBeGreaterThanOrEqual(0)
+    await esperaDrawer(page, true)
     await page.getByRole('button', { name: /cerrar menú/i }).click()
-    expect(await navX(page)).toBeLessThan(0)
+    await esperaDrawer(page, false)
     expect(page.url()).toBe('http://localhost:1420/#/')
   })
 })

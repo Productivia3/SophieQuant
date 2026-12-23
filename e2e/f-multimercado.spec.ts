@@ -51,9 +51,14 @@ test.describe('Retesteo multi-mercado', () => {
     await expect(page.getByText(/un mercado sin datos no cuenta como fallo/i)).toBeVisible()
 
     // y al retestear, un mercado sin datos no se cuenta como mercado con datos
-    const mercados = page.getByLabel(/Retestear en /)
+    // Selectores acotados a su lista: /Retestear / a secas también casa con
+    // «Retestear en <mercado>» y el primero en el DOM depende de qué cargue
+    // antes (estrategias o mercados); en CI ganaban los mercados y el botón
+    // nunca pasaba a «Retesteo de 1».
+    const mercados = page.getByRole('list', { name: /mercados/i }).getByRole('checkbox')
     await mercados.nth(0).check()
-    await page.getByLabel(/Retestear /).first().check()
+    const estrategias = page.getByRole('list', { name: /estrategias/i }).getByRole('checkbox')
+    await estrategias.first().check()
     await page.getByRole('button', { name: /retesteo de 1/i }).click()
     await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 })
     const body = await page.locator('body').textContent()
