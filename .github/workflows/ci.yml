@@ -36,4 +36,10 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev \
             libxdo-dev libssl-dev
       - uses: dtolnay/rust-toolchain@stable
+      # tauri::generate_context! exige que exista frontendDist (../dist)
+      # aunque los tests del motor no usen la interfaz. En un clon limpio
+      # dist/ no existe (lo genera el job frontend), así que se crea un
+      # marcador mínimo solo para compilar los tests.
+      - name: Marcador de frontendDist para los tests
+        run: mkdir -p dist && printf '<!doctype html><title>SophieQuant CI</title>' > dist/index.html
       - run: cargo test --manifest-path src-tauri/Cargo.toml
