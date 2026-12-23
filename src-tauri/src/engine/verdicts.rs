@@ -60,11 +60,11 @@ pub fn for_strategy(core: &StrategyCore, cfg: &EngineCfg, searched_on_is: bool) 
     let walk_forward = if !searched_on_is {
         pending("no consta que los parámetros se buscaran solo en el tramo IS; ejecuta el Constructor estricto")
     } else {
-        let oos_trades = ops::wfe_oos_trade_count(&core.bars, core.template, core.params, cfg);
+        let oos_trades = ops::wfe_oos_trade_count(&core.bars, core.template, core.params, cfg, core.direction);
         if oos_trades < MIN_OOS_TRADES {
             pending(format!("muestra OOS insuficiente: {oos_trades}/{MIN_OOS_TRADES} operaciones"))
         } else {
-            let wfe = ops::wfe_of(&core.bars, core.template, core.params, cfg);
+            let wfe = ops::wfe_of(&core.bars, core.template, core.params, cfg, core.direction);
             if wfe >= WFE_PASS {
                 check("pass", format!("WFE {wfe:.1} % · umbral {WFE_PASS:.0} % · {oos_trades} trades OOS"), Some(wfe))
             } else if wfe >= WFE_WARN {
@@ -190,6 +190,7 @@ mod tests {
             name: "test".into(),
             template: Template::MaCross,
             params: [20.0, 50.0, 0.0],
+            direction: crate::engine::types::Direction::Long,
             bars: serie(600),
         }
     }
@@ -231,6 +232,7 @@ mod tests {
             name: "sin datos".into(),
             template: Template::MaCross,
             params: [20.0, 50.0, 0.0],
+            direction: crate::engine::types::Direction::Long,
             bars: vec![],
         };
         let v = for_strategy(&core, &EngineCfg::default(), false);
@@ -259,6 +261,7 @@ mod tests {
             core.template,
             core.params,
             &EngineCfg::default(),
+            core.direction,
         );
         if oos_trades < MIN_OOS_TRADES {
             assert_eq!(v["walkForward"]["estado"], "pending");

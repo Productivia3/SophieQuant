@@ -1,7 +1,7 @@
 //! engine/rules.rs — plantillas de estrategia + evaluación de señales.
 //! Cada plantilla es una función pura de (barras, params) → señales. Clean-room.
 
-use super::types::{Bar, EngineCfg};
+use super::types::{Bar, Direction, EngineCfg};
 use super::indicators as ind;
 
 use serde::{Deserialize, Serialize};
@@ -48,9 +48,20 @@ impl Template {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal { None, EnterLong, ExitLong }
+pub enum Signal { None, EnterLong, ExitLong, EnterShort, ExitShort }
 
-/// Evaluador por barra: genera señales Long-only en V1 (short en Fase 2).
+impl Signal {
+    /// Señal de entrada para una dirección.
+    pub fn enter(dir: Direction) -> Self {
+        match dir { Direction::Long => Signal::EnterLong, Direction::Short => Signal::EnterShort }
+    }
+    /// Señal de salida para una dirección.
+    pub fn exit(dir: Direction) -> Self {
+        match dir { Direction::Long => Signal::ExitLong, Direction::Short => Signal::ExitShort }
+    }
+}
+
+/// Evaluador por barra en largo: es la definición original de cada plantilla.
 pub fn evaluate(tmpl: Template, p: [f64; 3], bars: &[Bar], _cfg: &EngineCfg) -> Vec<Signal> {
     let n = bars.len();
     let mut out = vec![Signal::None; n];
@@ -98,4 +109,26 @@ pub fn evaluate(tmpl: Template, p: [f64; 3], bars: &[Bar], _cfg: &EngineCfg) -> 
         }
     }
     out
+}
+
+/// Señales para una dirección. La versión en venta (short) es el espejo de la
+/// de compra: donde la plantilla compra, la versión short cierra la venta, y
+/// donde la de compra sale, la short vende. En sencillo:
+/// - Cruce de medias: vende cuando la rápida cruza a la baja; cierra al alza.
+/// - Reversión RSI: vende en sobrecompra (cruce sobre el nivel alto); cierra
+///   en sobreventa (cruce bajo el nivel bajo).
+/// - Ruptura ATR: vende al perder el mínimo de la ventana; cierra al superar
+///   el máximo.
+/// La dirección no es una condición de entrada más: es el sentido de la
+/// estrategia, así que no consume del máximo de 3 condiciones (D5).
+pub fn evaluate_dir(tmpl: Template, p: [f64; 3], bars: &[Bar], cfg: &EngineCfg, dir: Direction) -> Vec<Signal> {
+    let base = evaluate(tmpl, p, bars, cfg);
+    match dir {
+        Direction::Long => base,
+        Direction::Short => base.into_iter().map(|s| match s {
+            Signal::EnterLong => Signal::ExitShort,
+            Signal::ExitLong => Signal::EnterShort,
+            other => other,
+        }).collect(),
+    }
 }

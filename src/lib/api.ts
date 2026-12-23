@@ -5,7 +5,7 @@
 
 import type {
   BuildRec, BuildKind, DataFileRec, Metrics, Platform,
-  StrategyRec, SymbolRec, TemplateRec, BacktestRunRec, WorkstepEvent, Timeframe,
+  Direction, StrategyRec, SymbolRec, TemplateRec, BacktestRunRec, WorkstepEvent, Timeframe,
 } from './types'
 
 // ── seed ───────────────────────────────────────────────────────────
@@ -48,6 +48,8 @@ function synthStrategy(id: number, symbolId: number, tf: Timeframe): StrategyRec
     createdAt: now - Math.floor(rnd() * 30) * DAY,
     symbolId, timeframe: tf, multiCharts: rnd() > 0.8 ? [{ symbolId: symbolId + 1, timeframe: 'h4' }] : [],
     templateId: null, origin: 'builder',
+    // el seed mezcla compra y venta para que el banco enseñe ambas
+    direction: id % 3 === 0 ? 'short' : 'long',
     logic: { entry: 'placeholder', exit: 'placeholder', blocks: 3 + (id % 5) },
     params: { period: 10 + (id % 20), threshold: +(rnd() * 2).toFixed(2) },
     status: rnd() > 0.95 ? 'dirty' : 'active',
@@ -227,6 +229,7 @@ function normBankRow(r: Record<string, unknown>): StrategyRec {
     timeframe: (r.timeframe ?? 'm1') as Timeframe,
     multiCharts: [],
     templateId: null,
+    direction: (r.direction === 'short' ? 'short' : 'long') as Direction,
     origin: 'builder',
     logic: null,
     params: {},
@@ -425,9 +428,9 @@ export const api = {
       price = c
     }
     const trades: ChartSeries['trades'] = []
+    const dirEstrategia = db.strategies.find(s => s.id === strategyId)?.direction === 'short' ? 'sell' : 'buy'
     for (let i = 20; i < 170; i += 14 + Math.floor(r() * 12)) {
-      const dir = r() > 0.5 ? 'buy' : 'sell'
-      trades.push({ idx: i, dir, entry: candles[i].c, exit: candles[Math.min(i + 8, 179)].c })
+      trades.push({ idx: i, dir: dirEstrategia, entry: candles[i].c, exit: candles[Math.min(i + 8, 179)].c })
     }
     // mismo corte out-of-sample que el motor real (60 % in-sample)
     // overlays de ejemplo: medias sobre los cierres
@@ -647,7 +650,7 @@ export const api = {
     await delay(300)
     const s = db.strategies.find(x => x.id === strategyId)
     return {
-      code: genStubCode(platform, s?.name ?? 'strategy'),
+      code: genStubCode(platform, s?.name ?? 'strategy', s?.direction ?? 'long'),
       verificacion: {
         regla: 'Regla de ejemplo',
         parametros: { p1: 20, p2: 50 },
@@ -655,7 +658,9 @@ export const api = {
           'Los datos son de BARRAS, no de ticks: dentro de la barra el EA ve un precio que el backtest no ve.',
           'El backtest aplico 1.0 pips de spread, 0.5 de slippage y 0.00 por lote de comision; el broker puede aplicar otros.',
           'El tamano de posicion fue fijo (0.1 lotes) y el balance inicial 10000 USD: no hay gestion de capital dinamica.',
-          'La version actual solo opera en largo (entra y sale), sin vender en corto.',
+          s?.direction === 'short'
+            ? 'La estrategia opera en venta: vende esperando que el precio baje, con stop encima de la entrada y objetivo debajo.'
+            : 'La estrategia opera en compra: compra esperando que el precio suba, con stop debajo de la entrada y objetivo encima.',
           'No se aplicaron horarios ni filtros de sesion: la regla actua en todas las barras.',
           'El diagnostico de intervalos no conoce las sesiones del simbolo; compara el historico con el calendario de negociacion antes de concluir que faltan barras.',
         ],
@@ -667,7 +672,7 @@ export const api = {
           'Cuenta las operaciones: deben ser similares a las del backtest.',
           'Mira el informe del tester de MT5 y compara el equity linea a linea.',
           'Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.',
-          'El backtest es en largo y de posicion fija: no anadas gestion de capital al EA.',
+          'El backtest es de posicion fija y una posicion cada vez: no anadas gestion de capital al EA.',
         ],
         plataforma: 'MetaTrader 5',
         documento: 'replica/export-verificacion.md',
@@ -1681,8 +1686,8 @@ export interface PortfolioMcResult {
 }
 
 // stub de generación de código (Fase 1: MQL5 real vendrá del Rust core)
-function genStubCode(platform: Platform, name: string): string {
-  const guard = `// SophieQuant export — ${platform.toUpperCase()} (stub de build V1)\n// Estrategia: ${name}\n`
+function genStubCode(platform: Platform, name: string, direction: Direction = 'long'): string {
+  const guard = `// SophieQuant export — ${platform.toUpperCase()} (stub de build V1)\n// Estrategia: ${name}\n// Direccion: ${direction === 'short' ? 'Venta' : 'Compra'}\n`
   if (platform === 'mql5') {
     return guard + `
 #property strict

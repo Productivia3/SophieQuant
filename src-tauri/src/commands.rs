@@ -13,7 +13,7 @@ use crate::engine::datastore::{self, Qfn};
 use crate::engine::ticks::{self, TickImportReport, TickStoreWriter};
 use crate::engine::genetic::{self, BuildConfig, BuildReporter};
 use crate::engine::rules::Template;
-use crate::engine::types::{Bar, EngineCfg};
+use crate::engine::types::{Bar, Direction, EngineCfg};
 use crate::export::{self, Platform};
 
 pub struct AppState {
@@ -143,6 +143,8 @@ fn cfg_for_symbol(db: &Connection, strategy_id: i64) -> EngineCfg {
             cfg.fixed_lots = guardado.fixed_lots;
             cfg.slippage = guardado.slippage;
             cfg.sl_atr_mult = guardado.sl_atr_mult;
+            cfg.tp_atr_mult = guardado.tp_atr_mult;
+            cfg.trailing_atr_mult = guardado.trailing_atr_mult;
             cfg.tp_atr_mult = guardado.tp_atr_mult;
         }
     }
@@ -664,11 +666,11 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
         let ins_strategy = |th: &Connection, s: &genetic::GenStrat| -> Result<i64, rusqlite::Error> {
             th.execute(
                 "insert into strategies (name, symbol_id, timeframe, template_id, origin, logic, params,
-                   status, robust_score, robust_detail)
-                 values (?1, ?2, ?3, ?4, 'builder', ?5, ?6, 'active', ?7, ?8)",
+                   direction, status, robust_score, robust_detail)
+                 values (?1, ?2, ?3, ?4, 'builder', ?5, ?6, ?9, 'active', ?7, ?8)",
                 q![s.name, config.symbol_id, config.timeframe, config.template_id,
-                   serde_json::json!({"template": format!("{:?}", s.tmpl)}).to_string(),
-                   serde_json::json!({"p": s.params}).to_string(),
+                   serde_json::json!({"template": format!("{:?}", s.tmpl), "direction": s.direction.as_str()}).to_string(),
+                   serde_json::json!({"p": s.params, "direction": s.direction.as_str()}).to_string(),
                    s.robust.score,
                    serde_json::json!({
                        "wfe": s.robust.wfe,
@@ -679,7 +681,8 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        "avanzado": s.robust.avanzado,
                        "calificado": s.robust.calificado,
                        "datasetId": data_file_id,
-                   }).to_string()],
+                   }).to_string(),
+                   s.direction.as_str()],
             )?;
             Ok(th.last_insert_rowid())
         };
@@ -809,7 +812,7 @@ fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
     let mut st = db.prepare(
         "select s.id, s.name, sy.name, s.timeframe, s.status,
                 b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.n_trades, b.sharpe, b.equity, b.oos_frac,
-                s.robust_score, s.robust_detail, b.data_file_id
+                s.robust_score, s.robust_detail, b.data_file_id, s.direction
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id and b.id = (
@@ -833,6 +836,7 @@ fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
             "symbol": r.get::<_, String>(2)?,
             "timeframe": r.get::<_, String>(3)?,
             "status": r.get::<_, String>(4)?,
+            "direction": Direction::from_saved(r.get::<_, Option<String>>(16)?.as_deref()).as_str(),
             "netProfit": r.get::<_, Option<f64>>(5)?,
             "profitFactor": r.get::<_, Option<f64>>(6)?,
             "winRate": r.get::<_, Option<f64>>(7)?,
@@ -858,7 +862,7 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
         "select s.id, s.name, sy.name, s.timeframe, s.status, s.template_id,
                 b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.sharpe, b.n_trades,
                 b.r_squared, b.z_score, b.avg_trade, b.rdd, b.equity, b.oos_frac,
-                s.params, s.logic
+                s.params, s.logic, s.direction
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id
@@ -873,6 +877,7 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
             "timeframe": r.get::<_, String>(3)?,
             "status": r.get::<_, String>(4)?,
             "templateId": r.get::<_, Option<i64>>(5)?,
+            "direction": Direction::from_saved(r.get::<_, Option<String>>(20)?.as_deref()).as_str(),
             "params": r.get::<_, Option<String>>(18)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or(serde_json::Value::Null),
             "logic": r.get::<_, Option<String>>(19)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or(serde_json::Value::Null),
             "metrics": {
@@ -906,18 +911,19 @@ pub fn export_strategy(
 ) -> Result<serde_json::Value, String> {
     let plat = Platform::from_str(&platform).ok_or("plataforma no soportada: solo se exporta a MetaTrader 5 (MQL5)")?;
     let db = state.db.lock();
-    let (name, template_id, params_json): (String, Option<i64>, Option<String>) = db
-        .query_row("select name, template_id, params from strategies where id = ?1", q![strategy_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let (name, template_id, params_json, direction_saved): (String, Option<i64>, Option<String>, Option<String>) = db
+        .query_row("select name, template_id, params, direction from strategies where id = ?1", q![strategy_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         }).optional().map_err(|e| e.to_string())?
         .ok_or("estrategia no encontrada")?;
+    let direction = Direction::from_saved(direction_saved.as_deref());
     let params: [f64; 3] = params_json
         .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
         .and_then(|v| v.get("p").and_then(|x| serde_json::from_value::<Vec<f64>>(x.clone()).ok()))
         .and_then(|v| <[f64; 3]>::try_from(v).ok())
         .unwrap_or([20.0, 50.0, 0.0]);
     let tmpl = Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross);
-    let code = export::strategy_code(plat, &name, tmpl, params);
+    let code = export::strategy_code(plat, &name, tmpl, params, direction);
     // la configuracion real con la que se corrio el backtest: los supuestos del
     // export tienen que ser los de verdad, no unos genericos
     let cfg_raw: Option<String> = db
@@ -931,7 +937,7 @@ pub fn export_strategy(
     let cfg: EngineCfg = cfg_raw
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let verificacion = export::verification(tmpl, params, &cfg);
+    let verificacion = export::verification(tmpl, params, &cfg, direction);
 
     drop(db);
     let db2 = state.db.lock();
@@ -1258,7 +1264,7 @@ pub fn analyze_strategy_risk(
         return Err("esta estrategia no tiene dataset cargado".into());
     }
     let bars = datastore::Qfn::read(std::path::Path::new(&bars_path)).map_err(|e| e.to_string())?;
-    ops::risk_profile(&bars, core.template, core.params, &cfg)
+    ops::risk_profile(&bars, core.template, core.params, &cfg, core.direction)
 }
 
 #[tauri::command]
@@ -1639,7 +1645,7 @@ pub fn run_retest(
         // 1) out-of-sample dentro de su propio mercado, en k periodos
         let k = periodos.unwrap_or(1).clamp(1, 12);
         let origen = match &core {
-            Ok(c) => match ops::retest_periods(&c.bars, c.template, c.params, &cfg, k) {
+            Ok(c) => match ops::retest_periods(&c.bars, c.template, c.params, &cfg, c.direction, k) {
                 Ok(v) => {
                     // el primer periodo OOS es el que se muestra como "retest"
                     let primer = v["periodos"].as_array().and_then(|ps| ps.first().cloned());
@@ -1672,7 +1678,7 @@ pub fn run_retest(
         let mut veredictos: Vec<(String, String)> = Vec::new();
         for (sid, nombre, bars) in &mercados {
             let celda = match (core.as_ref(), bars) {
-                (Ok(c), Some(b)) => match ops::retest_on_market(b, c.template, c.params, &cfg) {
+                (Ok(c), Some(b)) => match ops::retest_on_market(b, c.template, c.params, &cfg, c.direction) {
                     Ok(v) => serde_json::json!({
                         "symbolId": sid, "simbolo": nombre,
                         "verdict": v["verdict"], "nota": v["nota"],
@@ -1818,9 +1824,9 @@ pub fn run_wfm(state: State<AppState>, strategy_id: i64, a: String, b: String, s
         best["b"].as_f64().ok_or("la mejor celda WF no contiene el parámetro B")?.max(2.0),
         core.params[2],
     ];
-    let is = crate::engine::backtest::run(&core.bars[..cut], core.template, params, &cfg);
+    let is = crate::engine::backtest::run_dir(&core.bars[..cut], core.template, params, &cfg, core.direction);
     let oos_bars = &core.bars[cut..];
-    let oos = crate::engine::backtest::run(oos_bars, core.template, params, &cfg);
+    let oos = crate::engine::backtest::run_dir(oos_bars, core.template, params, &cfg, core.direction);
     let oos_years = match (oos_bars.first(), oos_bars.last()) {
         (Some(first), Some(last)) => {
             (last.time.saturating_sub(first.time) as f64 / 31_557_600.0).max(0.0)
@@ -2258,7 +2264,7 @@ pub fn get_strategy_chart(state: State<AppState>, strategy_id: i64) -> Result<se
         let cfg = cfg_for_symbol(&db, strategy_id);
         (core, cfg)
     };
-    let out = crate::engine::backtest::run(&core.bars, core.template, core.params, &cfg);
+    let out = crate::engine::backtest::run_dir(&core.bars, core.template, core.params, &cfg, core.direction);
     // velas muestreadas (hasta 400) y trades mapeados al índice de vela muestreada
     let step = (core.bars.len() / 400).max(1);
     let sampled: Vec<&Bar> = core.bars.iter().step_by(step).collect();
@@ -2289,7 +2295,9 @@ pub fn get_strategy_chart(state: State<AppState>, strategy_id: i64) -> Result<se
         // índice de la vela muestreada más cercana al cierre del trade
         let target = t.close_time;
         let idx = sampled.iter().position(|b| b.time >= target).unwrap_or(n.saturating_sub(1));
-        Some(serde_json::json!({ "idx": idx, "dir": "buy", "entry": round2f(t.open_price), "exit": round2f(t.close_price) }))
+        Some(serde_json::json!({ "idx": idx,
+            "dir": if t.direction == Direction::Short { "sell" } else { "buy" },
+            "entry": round2f(t.open_price), "exit": round2f(t.close_price) }))
     }).collect();
     // corte out-of-sample: la misma fraccion que usa la comprobacion walk-forward
     let oos_from = crate::engine::verdicts::oos_fraction();

@@ -30,11 +30,11 @@ la evidencia.
 | R0.4 | Auditoría de gaps de motor, UI, exportación y persistencia | Matriz contra funcionalidades y contratos actuales | Auditoría central y C1 en Tauri; revisión completa de UI pendiente | Parcial |
 | R0.5 | Benchmark repetible en Windows con carga acordada | Dos runs Windows de 10 objetivos/robustez estricta dieron el mismo resumen; el segundo tuvo muestreo de recursos en `replica/phase0-baseline.md` | Importadas 43k barras H1; dos búsquedas completadas en Windows; presupuesto acordado pendiente | Parcial |
 | R0.6 | Dataset GBPUSD H1 2018–2026 y reporte MT5 reproducibles | Import/roundtrip/validación tick pendientes | Export ticks bid/ask y Strategy Tester | Bloqueado: exportación real aún no proporcionada |
-| R1.1 | Modelo de operación BUY/SELL completo | Tests de contrato de Trade/order long/short | Ver operación y dirección en detalle/EA | Pendiente |
-| R1.2 | Ejecución con costes y bid/ask | Tests de fill/spread/slippage/commission/swap | Comparación de fills | Pendiente |
-| R1.3 | SL/TP simétricos, gaps y prioridad de ejecución | Fixtures stop/target/gap para long y short | Casos equivalentes en MT5 Tester | Pendiente |
+| R1.1 | Modelo de operación BUY/SELL completo | Tests de contrato de Trade/order long/short | Ver operación y dirección en detalle/EA | Hecho en barras (2026-12-23): Direction en estrategia/trade, SL/TP y motivo de salida; una posición cada vez, sin reversión automática; banco/ficha muestran Compra/Venta |
+| R1.2 | Ejecución con costes y bid/ask | Tests de fill/spread/slippage/commission/swap | Comparación de fills | Parcial: costes espejo en barras (spread/slippage/comisión/swap por dirección) con cifras a mano; faltan ejecución tick, restricciones del símbolo y desglose de coste por trade |
+| R1.3 | SL/TP simétricos, gaps y prioridad de ejecución | Fixtures stop/target/gap para long y short | Casos equivalentes en MT5 Tester | Hecho en barras: SL/TP espejo, stop primero si la barra toca ambos; gap se ejecuta al nivel con slippage (a contrastar con ticks en H4) |
 | R1.4 | Lote fijo/riesgo porcentual, límites de volumen y posiciones | Tests min/max/step/riesgo/posiciones | Configurar y revisar órdenes en Tester | Pendiente |
-| R1.5 | Trailing configurable y persistido | Tests de trailing para ambas direcciones | EA Demo/Tester | Pendiente |
+| R1.5 | Trailing configurable y persistido | Tests de trailing para ambas direcciones | EA Demo/Tester | Hecho en motor/export: trailing_atr_mult (0 = desactivado, histórico) en engine_cfg persistido por corrida e input InpTrailAtr en el EA; falta UI de configuración |
 | R1.6 | Modo hedging/netting explícito | Tests de contrato por modo | MT5 Tester hedge y netting | Pendiente |
 | R2.1 | Importación de ticks bid/ask con metadatos | Tests de parseo, orden y duplicados | Export de referencia de MT5 | Bloqueado por R0.6 |
 | R2.2 | Almacenamiento y roundtrip eficiente de ticks | Tests de integridad/roundtrip | Memoria medida en dataset de referencia | Pendiente |

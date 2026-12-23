@@ -11,6 +11,8 @@ export type RobustnessTest =
   | 'monte_carlo' | 'wf_optimization' | 'wf_matrix'
   | 'spp' | 'optimization_profile' | 'oos_check' | 'mc_portfolio'
 export type Verdict = 'pending' | 'running' | 'pass' | 'fail'
+/** Dirección de la estrategia: compra (long) o venta (short). */
+export type Direction = 'long' | 'short'
 export type Platform = 'mql5' | 'ninjatrader' | 'tradestation' | 'multicharts' | 'jforex'
 
 export interface SymbolRec {
@@ -83,6 +85,8 @@ export interface StrategyRec {
   timeframe: Timeframe
   multiCharts: Array<{ symbolId: number; timeframe: Timeframe }>
   templateId: number | null
+  /** Compra o venta; ausente en estrategias antiguas = compra. */
+  direction?: Direction
   origin: StrategyOrigin
   logic: unknown
   params: Record<string, unknown>

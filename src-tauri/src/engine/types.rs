@@ -13,12 +13,54 @@ pub struct Bar {
     pub volume: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Dirección de una estrategia/operación. `Long` = compra (gana si el precio
+/// sube); `Short` = venta (gana si el precio baja). Las estrategias guardadas
+/// antes de H3 no tienen dirección: se interpretan como `Long`, que era el
+/// único comportamiento del motor hasta entonces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum Direction { Long, Short }
+pub enum Direction {
+    #[default]
+    Long,
+    Short,
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl Direction {
+    /// +1 en compra, -1 en venta: P&L = signo × (salida - entrada) × unidades.
+    pub fn sign(&self) -> f64 {
+        match self { Direction::Long => 1.0, Direction::Short => -1.0 }
+    }
+    pub fn opposite(&self) -> Self {
+        match self { Direction::Long => Direction::Short, Direction::Short => Direction::Long }
+    }
+    /// Nombre canónico guardado en la DB/JSON ("long" | "short").
+    pub fn as_str(&self) -> &'static str {
+        match self { Direction::Long => "long", Direction::Short => "short" }
+    }
+    /// Lee el nombre guardado; cualquier valor ausente o desconocido es Long,
+    /// para que las estrategias antiguas sigan comportándose como siempre.
+    pub fn from_saved(s: Option<&str>) -> Self {
+        match s { Some("short") => Direction::Short, _ => Direction::Long }
+    }
+    /// Etiqueta en español sencillo para la interfaz.
+    pub fn label_es(&self) -> &'static str {
+        match self { Direction::Long => "Compra", Direction::Short => "Venta" }
+    }
+}
+
+/// Motivo de cierre de una operación (R1.1: modelo de órdenes explícito).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    #[default]
+    Signal,
+    StopLoss,
+    TakeProfit,
+    TrailingStop,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Trade {
     pub direction: Direction,
     pub open_time: i64,
@@ -27,6 +69,11 @@ pub struct Trade {
     pub close_price: f64,
     pub profit: f64, // en dinero de cuenta, tras comisiones y spread
     pub bars: u32,
+    /// Stop loss vigente al abrir (None en operaciones antiguas sin registrar).
+    pub stop_loss: Option<f64>,
+    /// Take profit vigente al abrir (None si está desactivado).
+    pub take_profit: Option<f64>,
+    pub exit_reason: ExitReason,
     /// Maxima excepcion adversa: cuanto se fue en contra la posicion (precio).
     pub mae: f64,
     /// Maxima excepcion favorable: cuanto llego a favor de la posicion (precio).
@@ -66,6 +113,9 @@ pub struct EngineCfg {
     // gestión de salida:
     pub sl_atr_mult: f64,   // stop = N × ATR
     pub tp_atr_mult: f64,   // target = M × ATR (0 = desactivado)
+    /// Trailing stop = N × ATR desde el mejor precio alcanzado (0 = desactivado,
+    /// que es el comportamiento histórico; no cuenta como condición de entrada).
+    pub trailing_atr_mult: f64,
 }
 
 impl Default for EngineCfg {
@@ -86,6 +136,7 @@ impl Default for EngineCfg {
             spread_ny: None,
             sl_atr_mult: 2.0,
             tp_atr_mult: 3.0,
+            trailing_atr_mult: 0.0,
         }
     }
 }

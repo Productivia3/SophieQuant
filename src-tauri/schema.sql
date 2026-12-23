@@ -54,6 +54,7 @@ create table if not exists strategies (
   origin text not null check (origin in ('builder','improver','optimizer','import')),
   logic jsonb not null,
   params jsonb not null default '{}',
+  direction text not null default 'long' check (direction in ('long','short')),
   status text not null default 'active' check (status in ('active','dirty','archived')),
   problems jsonb not null default '[]',
   robust_score real,                      -- score de robustez 0-100 (ver engine/robust.rs)

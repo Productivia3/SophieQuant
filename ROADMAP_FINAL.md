@@ -204,6 +204,11 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   R3.1, sin UI todavía); R1.1 modelo BUY/SELL; R1.3 SL/TP simétricos y
   prioridad; R1.2 ciclo de vida con costes visibles; R1.4 lote fijo/riesgo
   porcentual; R1.5 trailing persistido; R1.6 hedging/netting.
+  Avance 2026-12-23: motor long/short en barras hecho (dirección en
+  estrategia/trade/genoma, costes y SL/TP/trailing espejo, exportación MQL5
+  en venta, banco/ficha con Compra/Venta; estrategias antiguas = compra).
+  Quedan de H3: R1.4 tamaño/riesgo y límites, R1.6 netting/hedging, el
+  desglose de costes por trade de R1.2 y la representación común R3.1.
 - **H4:** R2.1 importador de ticks con validación sin alterar el original;
   R2.2 almacenamiento y roundtrip; R2.4 configuración MT5 persistida; R2.3
   ejecución tick a tick; R2.5 comparador trade a trade; R2.7 fórmulas y

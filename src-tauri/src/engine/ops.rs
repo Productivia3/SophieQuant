@@ -8,14 +8,16 @@ use serde_json::{json, Value};
 
 use super::backtest;
 use super::datastore::Qfn;
-use super::rules::{evaluate, Signal, Template};
-use super::types::{BacktestOutput, Bar, EngineCfg, Metrics, Trade};
+use super::rules::{evaluate_dir, Signal, Template};
+use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Metrics, Trade};
 
 pub struct StrategyCore {
     pub id: i64,
     pub name: String,
     pub template: Template,
     pub params: [f64; 3],
+    /// Compra o venta; las estrategias antiguas sin dirección son compra.
+    pub direction: Direction,
     pub bars: Vec<Bar>, // vacío si no hay dataset QFN legible para la estrategia
 }
 
@@ -25,19 +27,19 @@ impl StrategyCore {
 
 /// Carga estrategia + barras del dataset QFN asociado a su último backtest_run.
 pub fn load_strategy(db: &Connection, id: i64) -> Result<Option<StrategyCore>, String> {
-    let row: Option<(String, Option<i64>, Option<String>, Option<String>)> = db
+    let row: Option<(String, Option<i64>, Option<String>, Option<String>, Option<String>)> = db
         .query_row(
-            "select s.name, s.template_id, s.params,
+            "select s.name, s.template_id, s.params, s.direction,
                     (select df.file_path from backtest_runs b
                        join data_files df on df.id = b.data_file_id
                       where b.strategy_id = s.id order by b.id desc limit 1)
              from strategies s where s.id = ?1",
             q![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(4)?, r.get(3)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((name, template_id, params_json, df_path)) = row else { return Ok(None) };
+    let Some((name, template_id, params_json, df_path, direction_saved)) = row else { return Ok(None) };
     let tmpl = Template::from_id(template_id.unwrap_or(1)).unwrap_or(Template::MaCross);
     let params: [f64; 3] = params_json
         .and_then(|j| serde_json::from_str::<Value>(&j).ok())
@@ -47,7 +49,8 @@ pub fn load_strategy(db: &Connection, id: i64) -> Result<Option<StrategyCore>, S
     let bars = df_path
         .and_then(|p| Qfn::read(std::path::Path::new(&p)).ok())
         .unwrap_or_default();
-    Ok(Some(StrategyCore { id, name, template: tmpl, params, bars }))
+    let direction = Direction::from_saved(direction_saved.as_deref());
+    Ok(Some(StrategyCore { id, name, template: tmpl, params, direction, bars }))
 }
 
 /// Equity almacenada de la última corrida de una estrategia (None si no tiene).
@@ -386,19 +389,19 @@ pub fn axis(base: f64, n: usize) -> Vec<f64> {
 
 /// Walk-forward simple: train en el 60% inicial, eval OOS en el 40% final.
 /// WFE = 100 × PF(OOS) / PF(IS), con tope 150%.
-pub fn wfe_of(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg) -> f64 {
+pub fn wfe_of(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> f64 {
     let cut = (bars.len() * 6 / 10).max(60);
     if bars.len().saturating_sub(cut) < 60 { return 0.0 }
-    let is = backtest::run(&bars[..cut], tmpl, params, cfg);
-    let oos = backtest::run(&bars[cut..], tmpl, params, cfg);
+    let is = backtest::run_dir(&bars[..cut], tmpl, params, cfg, dir);
+    let oos = backtest::run_dir(&bars[cut..], tmpl, params, cfg, dir);
     if is.metrics.profit_factor <= 0.01 { return 0.0 }
     (100.0 * oos.metrics.profit_factor / is.metrics.profit_factor).min(150.0)
 }
 
-pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg) -> u32 {
+pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> u32 {
     let cut = (bars.len() * 6 / 10).max(60);
     if bars.len().saturating_sub(cut) < 60 { return 0 }
-    backtest::run(&bars[cut..], tmpl, params, cfg).metrics.n_trades
+    backtest::run_dir(&bars[cut..], tmpl, params, cfg, dir).metrics.n_trades
 }
 
 /// Grid p1 × p2 con PF/maxDD (optimizer) o WFE + veredicto (WF matrix).
@@ -420,10 +423,10 @@ pub fn run_grid(
     for a in &a_vals {
         for b in &b_vals {
             let p = [round1(*a).max(2.0), round1(*b).max(2.0), core.params[2]];
-            let out = backtest::run(&core.bars, core.template, p, cfg);
+            let out = backtest::run_dir(&core.bars, core.template, p, cfg, core.direction);
             let (cell, score) = if kind == "wf" {
-                let wfe = round1(wfe_of(&core.bars, core.template, p, cfg));
-                let s = wfe_of(&core.bars, core.template, p, cfg) - out.metrics.max_dd * 0.3;
+                let wfe = round1(wfe_of(&core.bars, core.template, p, cfg, core.direction));
+                let s = wfe_of(&core.bars, core.template, p, cfg, core.direction) - out.metrics.max_dd * 0.3;
                 let verdict = if wfe >= 50.0 { "pass" } else if wfe >= 35.0 { "warn" } else { "fail" };
                 (json!({ "a": a, "b": b, "wfe": wfe, "maxDD": round1(out.metrics.max_dd), "verdict": verdict }), s)
             } else {
@@ -483,7 +486,7 @@ fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, param_index: usize) ->
     for v in &vals {
         let mut params = core.params;
         params[param_index] = round1(*v);
-        let out = backtest::run(&core.bars, core.template, params, cfg);
+        let out = backtest::run_dir(&core.bars, core.template, params, cfg, core.direction);
         let net = round2(out.metrics.net_profit);
         nets.push(net);
         points.push(json!({ "param": v, "netProfit": net }));
@@ -540,8 +543,14 @@ pub fn save_logic(
         return Err(format!("dataset demasiado pequeno ({} barras)", bars.len()));
     }
 
+    // la dirección es de la estrategia y el editor no la cambia en esta
+    // iteración: se conserva la guardada (compra si es antigua)
+    let direction_saved: Option<String> = db
+        .query_row("select direction from strategies where id = ?1", rusqlite::params![strategy_id], |r| r.get(0))
+        .optional().map_err(|e| e.to_string())?.flatten();
+    let direction = Direction::from_saved(direction_saved.as_deref());
     // correr la regla nueva ANTES de persistir
-    let out = backtest::run(&bars, template, p, cfg);
+    let out = backtest::run_dir(&bars, template, p, cfg, direction);
     if out.trades.is_empty() {
         return Err("esta regla no genera operaciones en este dataset: revisa los parametros".into());
     }
@@ -553,7 +562,7 @@ pub fn save_logic(
          where id = ?4",
         rusqlite::params![
             template_id_of(template),
-            serde_json::json!({ "p": p }).to_string(),
+            serde_json::json!({ "p": p, "direction": direction.as_str() }).to_string(),
             logic.to_string(),
             strategy_id,
         ],
@@ -588,7 +597,8 @@ pub fn save_logic(
         "strategyId": strategy_id,
         "nombre": name,
         "plantilla": template.label(),
-        "params": { "p": p },
+        "params": { "p": p, "direction": direction.as_str() },
+        "direction": direction.as_str(),
         "metrics": metrics_json(&out.metrics),
         "equity": out.equity,
         "oosFrac": oos_frac,
@@ -636,6 +646,7 @@ pub fn retest_periods(
     tmpl: Template,
     params: [f64; 3],
     cfg: &EngineCfg,
+    dir: Direction,
     k: usize,
 ) -> Result<Value, String> {
     let cut = (bars.len() * 7 / 10).max(100);
@@ -657,7 +668,7 @@ pub fn retest_periods(
         let ini = i * ventana;
         let fin = if i == k - 1 { oos.len() } else { ini + ventana };
         let trozo = &oos[ini..fin];
-        let out = backtest::run(trozo, tmpl, params, cfg);
+        let out = backtest::run_dir(trozo, tmpl, params, cfg, dir);
         let m = &out.metrics;
         let (verdict, nota) = if m.n_trades == 0 {
             ("fail", "la regla no se activa en este periodo".to_string())
@@ -820,8 +831,9 @@ pub fn risk_profile(
     tmpl: Template,
     params: [f64; 3],
     cfg: &EngineCfg,
+    dir: Direction,
 ) -> Result<Value, String> {
-    let out = backtest::run(bars, tmpl, params, cfg);
+    let out = backtest::run_dir(bars, tmpl, params, cfg, dir);
     if out.trades.is_empty() {
         return Err("esta estrategia no genera operaciones en el dataset".into());
     }
@@ -967,7 +979,7 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base_out = backtest::run(&core.bars, core.template, core.params, cfg);
+    let base_out = backtest::run_dir(&core.bars, core.template, core.params, cfg, core.direction);
     if base_out.trades.is_empty() {
         return Err("la estrategia no tiene trades que perturbar en este dataset".into());
     }
@@ -984,7 +996,7 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
                         p[i] = round2(p[i] * (1.0 + (rr.next() - 0.5) * 0.2)).max(1.0);
                     }
                 }
-                let o = backtest::run(&core.bars, core.template, p, cfg);
+                let o = backtest::run_dir(&core.bars, core.template, p, cfg, core.direction);
                 nets.push(o.metrics.net_profit);
             }
             results.push(mc_value(t, nets));
@@ -1042,7 +1054,7 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base_sig = evaluate(core.template, core.params, &core.bars, cfg);
+    let base_sig = evaluate_dir(core.template, core.params, &core.bars, cfg, core.direction);
     let atr_vals = super::indicators::atr(&core.bars, 14);
     let base_out = backtest::run_signals(&core.bars, &base_sig, &atr_vals, cfg);
     let net0 = base_out.metrics.net_profit;
@@ -1051,20 +1063,26 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     }
 
     // variantes de señales; None = se calcula por otra vía (post-proceso o re-eval)
+    // Se definen sobre la entrada/salida de LA dirección de la estrategia:
+    // en una venta, "opuesta" compra y "revertidas" intercambian vender/cerrar.
+    let enter = Signal::enter(core.direction);
+    let exit = Signal::exit(core.direction);
+    let enter_opp = Signal::enter(core.direction.opposite());
+    let exit_opp = Signal::exit(core.direction.opposite());
     let variants: Vec<(&str, &str, Option<Vec<Signal>>)> = vec![
-        ("entry_reversal", "Entradas revertidas", Some(base_sig.iter().map(|s| match s {
-            Signal::EnterLong => Signal::None,
-            Signal::ExitLong => Signal::EnterLong,
-            Signal::None => Signal::None,
+        ("entry_reversal", "Entradas revertidas", Some(base_sig.iter().map(|s| match *s {
+            s if s == enter => Signal::None,
+            s if s == exit => enter,
+            s => s,
         }).collect())),
-        ("exit_reversal", "Salidas revertidas", Some(base_sig.iter().map(|s| match s {
-            Signal::EnterLong => Signal::ExitLong, // también sale en la próxima señal de entrada
-            s => *s,
+        ("exit_reversal", "Salidas revertidas", Some(base_sig.iter().map(|s| match *s {
+            s if s == enter => exit, // también sale en la próxima señal de entrada
+            s => s,
         }).collect())),
-        ("opposite", "Señal opuesta", Some(base_sig.iter().map(|s| match s {
-            Signal::EnterLong => Signal::ExitLong,
-            Signal::ExitLong => Signal::EnterLong,
-            Signal::None => Signal::None,
+        ("opposite", "Señal opuesta", Some(base_sig.iter().map(|s| match *s {
+            s if s == enter => exit_opp,
+            s if s == exit => enter_opp,
+            s => s,
         }).collect())),
         ("param_permute", "Parámetros perturbados", None),
         ("random_entry", "Entradas aleatorias", None),
@@ -1081,7 +1099,7 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
                         p[i] = round2(p[i] * (1.0 + (rr.next() - 0.5) * 0.2)).max(1.0);
                     }
                 }
-                let sigs2 = evaluate(core.template, p, &core.bars, cfg);
+                let sigs2 = evaluate_dir(core.template, p, &core.bars, cfg, core.direction);
                 backtest::run_signals(&core.bars, &sigs2, &atr_vals, cfg).metrics.net_profit
             }
             ("random_entry", _) => {
@@ -1089,7 +1107,7 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
                 for seed in 0..20 {
                     let mut rr = Rng::new(31337 + seed);
                     let sigs3: Vec<Signal> = base_sig.iter().map(|s| match s {
-                        Signal::None if rr.next() < 0.04 => Signal::EnterLong,
+                        Signal::None if rr.next() < 0.04 => enter,
                         s => *s,
                     }).collect();
                     let perturbed = backtest::run_signals(&core.bars, &sigs3, &atr_vals, cfg).metrics.net_profit;
@@ -1139,11 +1157,12 @@ pub fn retest_on_market(
     tmpl: Template,
     params: [f64; 3],
     cfg: &EngineCfg,
+    dir: Direction,
 ) -> Result<Value, String> {
     if bars.len() < 200 {
         return Err(format!("dataset demasiado corto ({} barras)", bars.len()));
     }
-    let out = backtest::run(bars, tmpl, params, cfg);
+    let out = backtest::run_dir(bars, tmpl, params, cfg, dir);
     let m = &out.metrics;
     let (verdict, nota) = if m.n_trades == 0 {
         ("fail", "la regla no se activa en este mercado".to_string())
@@ -1197,7 +1216,7 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base = backtest::run(&core.bars, core.template, core.params, cfg);
+    let base = backtest::run_dir(&core.bars, core.template, core.params, cfg, core.direction);
     let mk = |name: &str, out: &BacktestOutput| -> Value {
         json!({
             "name": name,
@@ -1209,10 +1228,10 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     let mut c2 = cfg.clone(); c2.tp_atr_mult = 5.0;
     let mut c3 = cfg.clone(); c3.tp_atr_mult = 0.0; // solo stop
     let p1 = core.params[0] * 1.3;
-    let run1 = backtest::run(&core.bars, core.template, core.params, &c1);
-    let run2 = backtest::run(&core.bars, core.template, core.params, &c2);
-    let run3 = backtest::run(&core.bars, core.template, core.params, &c3);
-    let run4 = backtest::run(&core.bars, core.template, [p1, core.params[1], core.params[2]], cfg);
+    let run1 = backtest::run_dir(&core.bars, core.template, core.params, &c1, core.direction);
+    let run2 = backtest::run_dir(&core.bars, core.template, core.params, &c2, core.direction);
+    let run3 = backtest::run_dir(&core.bars, core.template, core.params, &c3, core.direction);
+    let run4 = backtest::run_dir(&core.bars, core.template, [p1, core.params[1], core.params[2]], cfg, core.direction);
     let variants = vec![
         mk("Stop más ajustado (SL ×1.5 ATR)", &run1),
         mk("Objetivo ampliado (TP ×5 ATR)", &run2),
@@ -1249,6 +1268,7 @@ mod tests {
             name: "Optimizer test".into(),
             template: Template::MaCross,
             params: [20.0, 50.0, 0.0],
+            direction: Direction::Long,
             bars: serie_con_ciclos(1200),
         };
         let cfg = EngineCfg::default();
@@ -1279,6 +1299,7 @@ mod tests {
             name: "MC test".into(),
             template: Template::MaCross,
             params: [20.0, 50.0, 0.0],
+            direction: Direction::Long,
             bars: serie_con_ciclos(1200),
         };
         let result = mc_suite(&core, &EngineCfg::default(), &["shuffle".into()], 100).unwrap();
@@ -1294,6 +1315,7 @@ mod tests {
             .into_iter()
             .map(|profit| Trade {
                 direction: super::super::types::Direction::Long,
+                stop_loss: None, take_profit: None, exit_reason: ExitReason::Signal,
                 open_time: 0,
                 open_price: 1.0,
                 close_time: 1,
@@ -1328,6 +1350,7 @@ mod tests {
             name: "MC test".into(),
             template: Template::MaCross,
             params: [20.0, 50.0, 0.0],
+            direction: Direction::Long,
             bars: serie_con_ciclos(1200),
         };
         let result = mc_suite(&core, &EngineCfg::default(), &["use_variants".into()], 100);
@@ -1351,6 +1374,7 @@ mod tests {
             name: "perfil".into(),
             template: Template::RsiReversion,
             params: [14.0, 30.0, 70.0],
+            direction: Direction::Long,
             bars: serie_con_ciclos(1200),
         };
         let result = opt_profile_all(&core, &EngineCfg::default()).unwrap();
@@ -1366,7 +1390,7 @@ mod tests {
     fn el_retesteo_multi_periodo_mide_la_consistencia() {
         let cfg = EngineCfg::default();
         let barras = serie_con_ciclos(1200);
-        let r = retest_periods(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, 3)
+        let r = retest_periods(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Long, 3)
             .expect("el retesteo multi-periodo debe funcionar");
         let periodos = r["periodos"].as_array().unwrap();
         assert_eq!(periodos.len(), 3);
@@ -1386,7 +1410,7 @@ mod tests {
     fn una_sola_ventana_da_un_unico_periodo() {
         let cfg = EngineCfg::default();
         let barras = serie_con_ciclos(1200);
-        let r = retest_periods(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, 1).unwrap();
+        let r = retest_periods(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Long, 1).unwrap();
         assert_eq!(r["periodos"].as_array().unwrap().len(), 1);
         assert_eq!(r["consistencia"]["total"], 1);
     }
@@ -1397,7 +1421,7 @@ mod tests {
     fn el_perfil_de_riesgo_da_mae_mfe_y_capital_diario() {
         let cfg = EngineCfg::default();
         let barras = serie_con_ciclos(1200);
-        let r = risk_profile(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg)
+        let r = risk_profile(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Long)
             .expect("el perfil de riesgo debe funcionar");
         // MAE >= 0 y MFE >= 0, y el MFE no puede ser menor que el MAE medio
         let mae = r["maePct"].as_f64().unwrap();
@@ -1602,7 +1626,7 @@ mod tests {
     fn retest_en_otro_mercado_devuelve_metricas_y_veredicto() {
         let cfg = EngineCfg::default();
         let barras = serie_con_ciclos(600);
-        let r = retest_on_market(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg)
+        let r = retest_on_market(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Long)
             .expect("el retesteo en otro mercado debe funcionar");
         assert!(r["verdict"].is_string());
         let m = &r["retest"];
@@ -1611,11 +1635,35 @@ mod tests {
         assert_eq!(r["nBars"], 600);
     }
 
+    /// H3: retesteo y robustez rápida en venta, sin NaN ni signos raros.
+    #[test]
+    fn retest_y_robustez_en_venta_sin_nan() {
+        let cfg = EngineCfg::default();
+        let barras = serie_con_ciclos(1200);
+        let r = retest_on_market(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Short)
+            .expect("el retesteo en venta debe funcionar");
+        assert!(r["verdict"].is_string());
+        assert!(r["retest"]["netProfit"].as_f64().unwrap().is_finite());
+        assert!(r["retest"]["maxDD"].as_f64().unwrap() >= 0.0);
+
+        let rob = crate::engine::robust::quick(
+            &barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Short,
+        );
+        assert!(rob.score.is_finite() && rob.wfe.is_finite() && rob.mc_survival.is_finite());
+        assert!((0.0..=100.0).contains(&rob.mc_survival));
+
+        // y el backtest en venta registra operaciones en corto, no en largo
+        let out = backtest::run_dir(&barras, Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Short);
+        assert!(!out.trades.is_empty());
+        assert!(out.trades.iter().all(|t| t.direction == Direction::Short));
+        assert!(out.trades.iter().all(|t| t.stop_loss.unwrap() > t.open_price));
+    }
+
     /// Un mercado con muy pocos datos es un error claro, no un veredicto falso.
     #[test]
     fn retest_con_dataset_minimo_da_error() {
         let cfg = EngineCfg::default();
-        let err = retest_on_market(&serie_con_ciclos(50), Template::MaCross, [20.0, 50.0, 0.0], &cfg);
+        let err = retest_on_market(&serie_con_ciclos(50), Template::MaCross, [20.0, 50.0, 0.0], &cfg, Direction::Long);
         assert!(err.is_err());
     }
 

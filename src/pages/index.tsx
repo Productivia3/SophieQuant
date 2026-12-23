@@ -633,6 +633,8 @@ export function S04Bank() {
                     <span className="flex items-center gap-2">
                       {s.status === 'dirty' && <AlertTriangle aria-hidden size={13} className="text-danger" />}
                       {s.name}
+                      <Badge tone="pending"
+                        label={s.direction === 'short' ? 'Venta' : 'Compra'} />
                     </span>
                   </td>
                   <td className="px-3 py-2 font-mono">{s.symbol ?? symName(s.symbolId)}</td>
@@ -738,6 +740,15 @@ export function S05Strategy() {
       }>
       {!s ? <TableSkeleton /> : (
         <div className="space-y-4 p-4">
+          <p className="flex flex-wrap items-center gap-2 text-sm text-muted">
+            <Badge tone="pending"
+              label={s.direction === 'short' ? 'Venta' : 'Compra'} />
+            <span>
+              {s.direction === 'short'
+                ? 'Vende esperando que el precio baje: stop encima de la entrada y objetivo debajo.'
+                : 'Compra esperando que el precio suba: stop debajo de la entrada y objetivo encima.'}
+            </span>
+          </p>
           <StatRow>
             <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} />
             <StatCard label="Profit factor" value={m?.profitFactor ?? 0} tone={(m?.profitFactor ?? 0) >= 1.3 ? 'pass' : 'fail'} />

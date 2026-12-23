@@ -464,7 +464,7 @@ export function S07Editor() {
       const res = await api.saveStrategyLogic(strategyId, regla.id, [...vals], {
         regla: regla.nombre,
         params: { [regla.paramNames[0]]: vals[0], [regla.paramNames[1]]: vals[1], [regla.paramNames[2]]: vals[2] },
-        accion: 'long_only',
+        accion: strategy?.direction ?? 'long',
       })
       setGuardado(res)
     } catch (e) {

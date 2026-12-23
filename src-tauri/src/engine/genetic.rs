@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::backtest;
 use super::robust::{self, MetricFilter, Robustness};
 use super::rules::Template;
-use super::types::{BacktestOutput, Bar, EngineCfg};
+use super::types::{BacktestOutput, Bar, Direction, EngineCfg};
 
 pub trait BuildReporter: Send + Sync {
     /// llamado desde hilos del build; cancel = true para abortar
@@ -56,6 +56,9 @@ impl Default for BuildConfig {
 pub struct GenStrat {
     pub tmpl: Template,
     pub params: [f64; 3],
+    /// Compra o venta: dimensión del genoma, no una condición de entrada
+    /// (no consume del máximo de 3 de D5).
+    pub direction: Direction,
     pub name: String,
     pub result: BacktestOutput,
     /// Componentes del score de robustez (0-100) y su score final.
@@ -103,28 +106,37 @@ fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f6
     (passed, proximity, metrics.profit_factor)
 }
 
+/// La población inicial explora compra y venta por igual (mitad y mitad).
+fn direction_seed(i: usize) -> Direction {
+    if i % 2 == 0 { Direction::Long } else { Direction::Short }
+}
+
 fn next_generation(
     generation: usize,
     template_id: i64,
     passed: &[GenStrat],
     elites: &[GenStrat],
-) -> Vec<(Template, [f64; 3])> {
+) -> Vec<(Template, Direction, [f64; 3])> {
     let templates = [Template::MaCross, Template::RsiReversion, Template::AtrBreakout];
     (0..24)
         .map(|i| {
             let base = if !passed.is_empty() && i % 2 == 1 {
                 let candidate = &passed[i % passed.len()];
-                (candidate.tmpl, candidate.params)
+                (candidate.tmpl, candidate.direction, candidate.params)
             } else if passed.is_empty() && !elites.is_empty() && i % 2 == 1 {
                 let candidate = &elites[(generation + i) % elites.len()];
-                (candidate.tmpl, candidate.params)
+                (candidate.tmpl, candidate.direction, candidate.params)
             } else if template_id > 0 {
                 let template = Template::from_id(template_id).unwrap_or(templates[i % 3]);
-                (template, template.default_params())
+                (template, direction_seed(i), template.default_params())
             } else {
-                (templates[i % 3], templates[i % 3].default_params())
+                (templates[i % 3], direction_seed(i), templates[i % 3].default_params())
             };
-            (base.0, mutate(base.1, 0.18, generation as u64 * 97 + i as u64))
+            // mutación de dirección: 1 de cada 8 hijos cambia de sentido;
+            // el resto hereda el de su padre (o el de la semilla)
+            let seed = generation as u64 * 97 + i as u64;
+            let direction = if seed % 8 == 3 { base.1.opposite() } else { base.1 };
+            (base.0, direction, mutate(base.2, 0.18, seed))
         })
         .collect()
 }
@@ -154,18 +166,18 @@ pub fn build(
 
     // población inicial: variantes de la plantilla elegida con params aleatorios
     let templates = [Template::MaCross, Template::RsiReversion, Template::AtrBreakout];
-    let seeds: Vec<(Template, [f64; 3])> = (0..24)
+    let seeds: Vec<(Template, Direction, [f64; 3])> = (0..24)
         .map(|i| {
             let t = if bcfg.template_id > 0 {
                 Template::from_id(bcfg.template_id).unwrap_or(templates[i % 3])
             } else {
                 templates[i % 3]
             };
-            (t, mutate(t.default_params(), 0.35, i as u64))
+            (t, direction_seed(i), mutate(t.default_params(), 0.35, i as u64))
         })
         .collect();
 
-    let mut current_gen: Vec<(Template, [f64; 3])> = seeds;
+    let mut current_gen: Vec<(Template, Direction, [f64; 3])> = seeds;
 
     // contador de rechazos por filtro: al final se dice cual esta bloqueando
     let rechazos: Vec<std::sync::atomic::AtomicU32> =
@@ -187,8 +199,8 @@ pub fn build(
 
         let evaluated: Vec<GenStrat> = current_gen
             .par_iter()
-            .map(|(t, p)| {
-                let r = backtest::run(search_bars, *t, *p, cfg);
+            .map(|(t, dir, p)| {
+                let r = backtest::run_dir(search_bars, *t, *p, cfg, *dir);
                 let filter_results = robust::filter_report(&r.metrics, &bcfg.filters);
                 for (idx, result) in filter_results.iter().enumerate() {
                     if result["ok"] == false {
@@ -202,7 +214,8 @@ pub fn build(
                 GenStrat {
                     tmpl: *t,
                     params: *p,
-                    name: format!("{} {}", t.label(), gen_label(*t, p)),
+                    direction: *dir,
+                    name: format!("{} {} · {}", t.label(), gen_label(*t, p), dir.label_es()),
                     result: r,
                     robust: Robustness::default(),
                 }
@@ -230,7 +243,7 @@ pub fn build(
                 .then_with(|| b_proximity.partial_cmp(&a_proximity).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| b_pf.partial_cmp(&a_pf).unwrap_or(std::cmp::Ordering::Equal))
         });
-        elites.dedup_by(|a, b| a.tmpl == b.tmpl && a.params == b.params);
+        elites.dedup_by(|a, b| a.tmpl == b.tmpl && a.direction == b.direction && a.params == b.params);
         elites.truncate(24);
         iterations_left -= current_gen.len() as i64;
         passed.extend(batch.into_iter()
@@ -272,13 +285,13 @@ pub fn build(
         passed = passed
             .into_par_iter()
             .map(|mut s| {
-                s.robust = robust::full(bars, s.tmpl, s.params, cfg);
+                s.robust = robust::full(bars, s.tmpl, s.params, cfg, s.direction);
                 if !bcfg.monte_carlo {
                     s.robust.fallos.push("Monte Carlo integrado desactivado".into());
                     s.robust.calificado = false;
                 }
                 if s.robust.calificado {
-                    s.result = backtest::run(bars, s.tmpl, s.params, cfg);
+                    s.result = backtest::run_dir(bars, s.tmpl, s.params, cfg, s.direction);
                 }
                 s
             })
@@ -528,6 +541,7 @@ mod tests {
         let elite = GenStrat {
             tmpl: Template::MaCross,
             params: [8.0, 22.0, 0.0],
+            direction: Direction::Long,
             name: "elite".into(),
             result: BacktestOutput {
                 metrics: Metrics { profit_factor: 1.15, n_trades: 250, ..Default::default() },
@@ -544,9 +558,11 @@ mod tests {
         assert!(base_filter_rank(&elite, &bcfg).0 < 2);
         let next = next_generation(0, 1, &[], &[elite]);
 
-        assert_eq!(next[1], (Template::MaCross, mutate([8.0, 22.0, 0.0], 0.18, 1)));
-        assert_eq!(next[0], (Template::MaCross, mutate(Template::MaCross.default_params(), 0.18, 0)));
-        assert_eq!(next[2], (Template::MaCross, mutate(Template::MaCross.default_params(), 0.18, 2)));
+        assert_eq!(next[1], (Template::MaCross, Direction::Long, mutate([8.0, 22.0, 0.0], 0.18, 1)));
+        assert_eq!(next[0], (Template::MaCross, Direction::Long, mutate(Template::MaCross.default_params(), 0.18, 0)));
+        assert_eq!(next[2], (Template::MaCross, Direction::Long, mutate(Template::MaCross.default_params(), 0.18, 2)));
+        // la población explora venta: hay semillas short y la mutación gira alguna
+        assert!(next.iter().any(|(_, d, _)| *d == Direction::Short));
     }
 
     #[test]
@@ -554,6 +570,7 @@ mod tests {
         let candidate = |profit_factor| GenStrat {
             tmpl: Template::MaCross,
             params: [10.0, 30.0, 0.0],
+            direction: Direction::Long,
             name: "candidate".into(),
             result: BacktestOutput {
                 metrics: Metrics { profit_factor, n_trades: 300, ..Default::default() },

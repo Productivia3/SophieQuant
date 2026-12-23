@@ -283,7 +283,7 @@ test.describe('F02 revisar resultados', () => {
     await mockBankEngine(page, 180)
     await page.goto('/#/bank')
     const nombres = () => page.locator('tbody tr').evaluateAll(rows =>
-      rows.map(row => row.querySelector('td')?.textContent?.trim() ?? ''))
+      rows.map(row => (row.querySelector('td')?.textContent?.trim() ?? '').replace(/(Compra|Venta)$/, '')))
 
     await expect(page.locator('tbody tr')).toHaveCount(4)
     const alpha = page.locator('tbody tr').filter({ hasText: 'Alpha' })
@@ -329,6 +329,21 @@ test.describe('F02 revisar resultados', () => {
     const body = await page.locator('body').textContent()
     expect(body).not.toContain('NaN')
     expect(body).not.toContain('undefined')
+  })
+
+  test('H3 el banco y la ficha muestran compra y venta en sencillo', async ({ page }) => {
+    await page.goto('/#/bank')
+    await expect(page.getByRole('table')).toBeVisible()
+    // el seed mezcla direcciones: ambas etiquetas aparecen en el banco
+    await expect(page.getByText('Compra', { exact: true }).first()).toBeVisible()
+    await expect(page.getByText('Venta', { exact: true }).first()).toBeVisible()
+    // la estrategia 3 del seed es de venta: su ficha lo explica en sencillo
+    await page.goto('/#/strategy/3')
+    await expect(page.getByText('Venta', { exact: true }).first()).toBeVisible()
+    await expect(page.getByText(/vende esperando que el precio baje/i)).toBeVisible()
+    await expect(page.getByText(/stop encima de la entrada/i)).toBeVisible()
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
   })
 
   test('F02-E1 estrategia marcada dirty muestra aviso de revisión', async ({ page }) => {

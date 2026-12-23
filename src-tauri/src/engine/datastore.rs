@@ -134,6 +134,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("symbols", "spread_ny", "real"),
         ("backtest_runs", "oos_frac", "real"),
         ("strategies", "robust_score", "real"),
+        // H3: dirección compra/venta; las estrategias anteriores quedan en
+        // 'long', que era el único comportamiento del motor
+        ("strategies", "direction", "text not null default 'long' check (direction in ('long','short'))"),
         ("strategies", "robust_detail", "jsonb"),
         ("builds", "result_summary", "text"),
         ("strategy_verdicts", "method_version", "integer not null default 0"),
@@ -784,6 +787,42 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// H3: una base anterior sin columna direction migra y las estrategias
+    /// guardadas quedan en compra ('long'), como se comportaban.
+    #[test]
+    fn init_schema_migra_estrategias_anteriores_a_compra() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "create table symbols (id integer primary key, name text, asset_class text);
+             create table strategies (
+               id integer primary key, name text not null,
+               created_at integer not null default (unixepoch()),
+               symbol_id integer not null, timeframe text not null,
+               multi_charts jsonb not null default '[]', template_id integer,
+               origin text not null, logic jsonb not null,
+               params jsonb not null default '{}',
+               status text not null default 'active',
+               problems jsonb not null default '[]');
+             insert into symbols (id, name, asset_class) values (1, 'GBPUSD', 'forex');
+             insert into strategies (id, name, symbol_id, timeframe, origin, logic)
+             values (7, 'antigua', 1, 'h1', 'builder', '{}');",
+        ).unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let dir: String = conn
+            .query_row("select direction from strategies where id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dir, "long");
+        // y una venta ya se puede guardar
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, origin, logic, direction)
+             values ('venta', 1, 'h1', 'builder', '{}', 'short')",
+            [],
+        ).unwrap();
     }
 
     /// Los veredictos se guardan y se releen: es la cache que pinta la tarjeta.

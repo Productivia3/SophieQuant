@@ -30,7 +30,7 @@ test.describe('Verificación del export', () => {
     // los supuestos clave estan
     const cuerpo = await page.locator('body').textContent()
     expect(cuerpo).toMatch(/BARRAS, no de ticks/)
-    expect(cuerpo).toMatch(/largo/)
+    expect(cuerpo).toMatch(/opera en (compra|venta)/i)
     expect(cuerpo).toMatch(/documento completo/i)
 
     const a11y = await new AxeConstructor({ page }).analyze()
