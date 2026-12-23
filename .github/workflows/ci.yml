@@ -1,0 +1,39 @@
+# Comprobación de clon limpio: lo que un clon nuevo debe poder hacer sin
+# ficheros locales del propietario. Nació porque src/data/parity.json no
+# estaba en Git (la regla `data/` de .gitignore capturaba src/data/) y el
+# build solo funcionaba en el equipo donde ese fichero existía en local.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  frontend:
+    name: Build + Playwright (clon limpio)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Falla si falta cualquier fichero versionado que la UI importa.
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+
+  rust:
+    name: Tests del motor Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema de Tauri/WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev \
+            libxdo-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
