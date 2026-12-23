@@ -33,9 +33,98 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
     Ok(())
 }
 
+/// Migra `data_files` de bases anteriores al tipo de almacenamiento de ticks.
+///
+/// El CHECK de `storage_kind` no se puede ampliar con ALTER TABLE, así que si
+/// la tabla existente no admite 'mt5_ticks' (o le faltan las columnas de
+/// metadatos de ticks) se reconstruye copiando las filas. Idempotente: sobre
+/// una base ya migrada no hace nada.
+fn migrate_data_files(conn: &Connection) -> rusqlite::Result<()> {
+    let sql: Option<String> = conn
+        .query_row(
+            "select sql from sqlite_master where type = 'table' and name = 'data_files'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(sql) = sql else { return Ok(()) };
+    let mut stmt = conn.prepare("pragma table_info(data_files)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(stmt);
+    let needs = !sql.contains("mt5_ticks")
+        || !columns.iter().any(|c| c == "n_ticks")
+        || !columns.iter().any(|c| c == "source_name")
+        || !columns.iter().any(|c| c == "quality_report");
+    if !needs {
+        return Ok(());
+    }
+    // Expresión de copia por columna: la existente o su valor por defecto.
+    let expr = |name: &str, default: &str| {
+        if columns.iter().any(|c| c == name) {
+            name.to_string()
+        } else {
+            default.to_string()
+        }
+    };
+    let copy = [
+        expr("id", "null"),
+        expr("symbol_id", "0"),
+        expr("timeframe", "'m1'"),
+        expr("storage_kind", "'imported_csv'"),
+        expr("file_path", "''"),
+        expr("compressed_bytes", "0"),
+        expr("n_bars", "0"),
+        expr("n_ticks", "0"),
+        expr("source_name", "null"),
+        expr("quality_report", "null"),
+        expr("date_from", "null"),
+        expr("date_to", "null"),
+        expr("status", "'ready'"),
+        expr("created_at", "unixepoch()"),
+    ]
+    .join(", ");
+    conn.execute_batch("pragma foreign_keys = off;")?;
+    let result = conn.execute_batch(&format!(
+        "begin immediate;
+         drop table if exists data_files_new;
+         create table data_files_new (
+           id integer primary key,
+           symbol_id integer not null references symbols(id) on delete cascade,
+           timeframe text not null check (timeframe in ('tick','m1','m5','m15','m30','h1','h4','d1','w1','mn')),
+           storage_kind text not null check (storage_kind in ('local_qfd','imported_csv','dukascopy','yahoo','mt5_ticks')),
+           file_path text not null,
+           compressed_bytes integer not null default 0,
+           n_bars integer not null default 0,
+           n_ticks integer not null default 0,
+           source_name text,
+           quality_report jsonb,
+           date_from integer, date_to integer,
+           status text not null default 'downloading' check (status in ('downloading','ready','corrupt')),
+           created_at integer not null default (unixepoch())
+         );
+         insert into data_files_new
+           (id, symbol_id, timeframe, storage_kind, file_path, compressed_bytes,
+            n_bars, n_ticks, source_name, quality_report, date_from, date_to, status, created_at)
+         select {copy} from data_files;
+         drop table data_files;
+         alter table data_files_new rename to data_files;
+         create index if not exists idx_data_files_symbol on data_files(symbol_id, timeframe);
+         create unique index if not exists uq_data_files_source on data_files(symbol_id, timeframe, storage_kind);
+         commit;"
+    ));
+    if result.is_err() {
+        let _ = conn.execute_batch("rollback;");
+    }
+    conn.execute_batch("pragma foreign_keys = on;")?;
+    result
+}
+
 /// Aplica el schema y migra bases de datos existentes de forma idempotente.
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
+    migrate_data_files(conn)?;
     for (table, column, definition) in [
         ("symbols", "contract_size", "real not null default 100000"),
         ("symbols", "swap_long", "real not null default 0"),
@@ -638,6 +727,63 @@ mod tests {
             |row| row.get(0),
         ).unwrap();
         assert!(has_result_summary, "la migración agrega el resumen final del build");
+    }
+
+
+    #[test]
+    fn init_schema_migra_data_files_antiguos_a_ticks_sin_perder_filas() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Base creada por la versión anterior: sin 'mt5_ticks' en el CHECK
+        // ni columnas de metadatos de ticks, con un dataset de velas dentro.
+        conn.execute_batch(
+            "create table symbols (
+                id integer primary key, name text not null unique,
+                asset_class text not null, exchange text,
+                tick_size real not null default 0.00001,
+                pip_size real not null default 0.0001,
+                commission real not null default 0
+            );
+            create table data_files (
+              id integer primary key,
+              symbol_id integer not null references symbols(id) on delete cascade,
+              timeframe text not null check (timeframe in ('tick','m1','m5','m15','m30','h1','h4','d1','w1','mn')),
+              storage_kind text not null check (storage_kind in ('local_qfd','imported_csv','dukascopy','yahoo')),
+              file_path text not null,
+              compressed_bytes integer not null default 0,
+              n_bars integer not null default 0,
+              date_from integer, date_to integer,
+              status text not null default 'downloading' check (status in ('downloading','ready','corrupt')),
+              created_at integer not null default (unixepoch())
+            );
+            insert into symbols (id, name, asset_class) values (1, 'GBPUSD', 'forex');
+            insert into data_files (id, symbol_id, timeframe, storage_kind, file_path, n_bars, status)
+            values (5, 1, 'm1', 'imported_csv', 'gbpusd_m1.qfn', 1234, 'ready');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        // La fila anterior sobrevive con sus datos.
+        let (kind, n_bars, n_ticks): (String, i64, i64) = conn
+            .query_row(
+                "select storage_kind, n_bars, n_ticks from data_files where id = 5",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "imported_csv");
+        assert_eq!(n_bars, 1234);
+        assert_eq!(n_ticks, 0);
+
+        // Y el nuevo tipo de almacenamiento ya se puede registrar.
+        conn.execute(
+            "insert into data_files
+               (symbol_id, timeframe, storage_kind, file_path, n_ticks, source_name, quality_report, status)
+             values (1, 'tick', 'mt5_ticks', 'gbpusd_tick.sqt', 75619, 'ticks.csv', '{\"ticks\":75619}', 'ready')",
+            [],
+        )
+        .unwrap();
     }
 
     /// Los veredictos se guardan y se releen: es la cache que pinta la tarjeta.

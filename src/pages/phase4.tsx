@@ -15,7 +15,7 @@ import { Button } from '../components/Button'
 import { Badge } from '../components/Badge'
 import { EmptyState } from '../components/EmptyState'
 import { VerdictCard } from '../components/VerdictCard'
-import type { ImportQuality } from '../lib/api'
+import type { ImportQuality, TickImportQuality } from '../lib/api'
 import { HistoryPanel } from '../components/HistoryPanel'
 import type { WeightingModel } from '../lib/api'
 import { TableSkeleton } from '../components/TableSkeleton'
@@ -296,6 +296,7 @@ export function S21DataManager() {
   const [importSymbol, setImportSymbol] = useState<number>(1)
   const [importTf, setImportTf] = useState<string>('m1')
   const [calidad, setCalidad] = useState<ImportQuality | null>(null)
+  const [calidadTicks, setCalidadTicks] = useState<TickImportQuality | null>(null)
   const [destinos, setDestinos] = useState<Record<number, string[]>>({})
   const [tfResample, setTfResample] = useState<Record<number, string>>({})
   const fileRef = useRef<HTMLInputElement>(null)
@@ -331,9 +332,38 @@ export function S21DataManager() {
       }
       const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, importSymbol, importTf)
       setFiles(prev => [...(prev ?? []), dataset])
-      setFiles(prev => prev)
       setCalidad(calidad)
+      setCalidadTicks(null)
       setNotice(`Importado ${ruta.split(/[\\/]/).pop()}: ${fmtNum(dataset.nBars, 0)} barras listas.`)
+    } catch (e) {
+      setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /**
+   * Importa ticks exportados de MT5 al símbolo elegido. Solo en escritorio:
+   * los ticks se guardan en el disco local (.sqt) y en el navegador no se
+   * simula una importación que no ha ocurrido.
+   */
+  async function importarTicks() {
+    setBusy(true); setNotice(null)
+    try {
+      if (!api.isDesktop()) {
+        setNotice('No se pudo importar: importar ticks MT5 requiere la aplicación de escritorio, porque los datos se guardan en tu ordenador.')
+        return
+      }
+      const ruta = await api.pickTickFile()
+      if (!ruta) return
+      const { dataset, calidad } = await api.importTicksMt5FromPath(ruta, importSymbol)
+      setFiles(prev => {
+        const resto = (prev ?? []).filter(f => f.id !== dataset.id)
+        return [...resto, dataset]
+      })
+      setCalidadTicks(calidad)
+      setCalidad(null)
+      setNotice(`Importados ${fmtNum(calidad.ticks, 0)} ticks de ${ruta.split(/[\\/]/).pop()}: guardados localmente.`)
     } catch (e) {
       setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -386,6 +416,17 @@ export function S21DataManager() {
   const symName = (id: number) => symbols[id] ?? `#${id}`
   const kindLabel: Record<DataFileRec['storageKind'], string> = {
     local_qfd: 'QFD local', imported_csv: 'CSV importado', dukascopy: 'Dukascopy', yahoo: 'Yahoo',
+    mt5_ticks: 'Ticks MT5',
+  }
+  const esTicks = (df: DataFileRec) => df.storageKind === 'mt5_ticks' || df.timeframe === 'tick'
+  /** Hora del servidor tal cual vino en el fichero, sin convertir de zona. */
+  const fmtFechaServidor = (ms: number) =>
+    new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
+  const fmtHueco = (ms: number) => {
+    if (ms < 60_000) return `${fmtNum(ms / 1000, 1)} s`
+    if (ms < 3_600_000) return `${fmtNum(ms / 60_000, 1)} min`
+    if (ms < 86_400_000) return `${fmtNum(ms / 3_600_000, 1)} h`
+    return `${fmtNum(ms / 86_400_000, 1)} días`
   }
 
   return (
@@ -394,6 +435,9 @@ export function S21DataManager() {
         <>
           <Button variant="ghost" loading={busy} onClick={() => void importar()}>
             <FileUp size={14} aria-hidden /> Importar CSV
+          </Button>
+          <Button variant="ghost" loading={busy} onClick={() => void importarTicks()}>
+            <FileUp size={14} aria-hidden /> Importar ticks MT5
           </Button>
           <div className="flex items-center gap-2">
             <label className="text-xs text-muted" htmlFor="qdm-dest-sym">Importar a</label>
@@ -472,6 +516,32 @@ export function S21DataManager() {
         </section>
       )}
 
+      {calidadTicks && (
+        <section className="mx-4 mb-3 rounded-md border border-border bg-surface p-3"
+          aria-label="Calidad de los ticks importados">
+          <h2 className="mb-2 text-sm font-semibold text-muted">Calidad de los ticks importados</h2>
+          <div className="mb-2 flex flex-wrap gap-3 text-xs text-muted">
+            <span><b className="text-text">{fmtNum(calidadTicks.ticks, 0)}</b> ticks</span>
+            <span>del <b className="text-text">{fmtFechaServidor(calidadTicks.dateFromMs)}</b>
+              {' '}al <b className="text-text">{fmtFechaServidor(calidadTicks.dateToMs)}</b> (hora del servidor)</span>
+            <span>hueco mayor <b className="text-text">{fmtHueco(calidadTicks.huecoMaxMs)}</b></span>
+            <span><b className="text-text">{fmtNum(calidadTicks.duplicadosExactos, 0)}</b> duplicados</span>
+            <span><b className="text-text">{fmtNum(calidadTicks.desordenados, 0)}</b> desordenados</span>
+            <span><b className="text-text">{fmtNum(calidadTicks.skipped, 0)}</b> filas descartadas</span>
+            <span>spread mediano <b className="text-text">{fmtNum(calidadTicks.spreadMediano, 5)}</b></span>
+            <span>spread máximo <b className="text-text">{fmtNum(calidadTicks.spreadMax, 5)}</b></span>
+          </div>
+          <ul className="list-inside list-disc text-xs text-muted">
+            {calidadTicks.avisos.map((a, i) => <li key={i}>{a}</li>)}
+          </ul>
+          <p className="mt-2 text-xs text-muted">
+            El fichero original no se ha tocado y los ticks quedan guardados en tu
+            ordenador. El hueco mayor incluye cierres de mercado (fines de semana
+            y festivos): no significa por sí solo que falten datos.
+          </p>
+        </section>
+      )}
+
       <div className="p-4">
         {!files ? <TableSkeleton /> : files.length === 0 ? (
           <EmptyState title="Sin datasets" hint="Importa un CSV o descarga histórico desde el módulo Datos." />
@@ -483,7 +553,7 @@ export function S21DataManager() {
                   <th className="px-3 py-2 font-medium">Símbolo</th>
                   <th className="px-3 py-2 font-medium">Temporalidad</th>
                   <th className="px-3 py-2 font-medium">Origen</th>
-                  <th className="px-3 py-2 font-medium">Barras</th>
+                  <th className="px-3 py-2 font-medium">Cantidad</th>
                   <th className="px-3 py-2 font-medium">Tamaño</th>
                   <th className="px-3 py-2 font-medium">Estado</th>
                   <th className="px-3 py-2 font-medium">Acciones</th>
@@ -495,7 +565,11 @@ export function S21DataManager() {
                     <td className="px-3 py-2">{symName(df.symbolId)}</td>
                     <td className="px-3 py-2 font-mono">{df.timeframe}</td>
                     <td className="px-3 py-2">{kindLabel[df.storageKind]}</td>
-                    <td className="px-3 py-2 font-mono">{fmtNum(df.nBars, 0)}</td>
+                    <td className="px-3 py-2 font-mono">
+                      {esTicks(df)
+                        ? `${fmtNum(df.nTicks ?? df.nBars, 0)} ticks`
+                        : `${fmtNum(df.nBars, 0)} barras`}
+                    </td>
                     <td className="px-3 py-2 font-mono">{fmtNum(df.compressedBytes / 1e6, 1)} MB</td>
                     <td className="px-3 py-2">
                       <Badge tone={df.status === 'ready' ? 'pass' : 'running'}
@@ -503,7 +577,10 @@ export function S21DataManager() {
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-1">
-                        {(destinos[df.id]?.length ?? 0) > 0 && (
+                        {esTicks(df) && (
+                          <span className="text-xs text-muted">guardados localmente</span>
+                        )}
+                        {!esTicks(df) && (destinos[df.id]?.length ?? 0) > 0 && (
                           <>
                             <select
                               className="h-7 rounded-md border border-border-input bg-surface px-1 font-mono text-xs"
@@ -521,10 +598,12 @@ export function S21DataManager() {
                             </Button>
                           </>
                         )}
-                        <Button size="sm" variant="ghost" loading={busy}
-                          onClick={() => void onExport(df)} aria-label={`Exportar ${symName(df.symbolId)} ${df.timeframe}`}>
-                          <FileDown size={13} aria-hidden /> Exportar
-                        </Button>
+                        {!esTicks(df) && (
+                          <Button size="sm" variant="ghost" loading={busy}
+                            onClick={() => void onExport(df)} aria-label={`Exportar ${symName(df.symbolId)} ${df.timeframe}`}>
+                            <FileDown size={13} aria-hidden /> Exportar
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>

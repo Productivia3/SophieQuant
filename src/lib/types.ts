@@ -27,9 +27,13 @@ export interface DataFileRec {
   id: number
   symbolId: number
   timeframe: Timeframe
-  storageKind: 'local_qfd' | 'imported_csv' | 'dukascopy' | 'yahoo'
+  storageKind: 'local_qfd' | 'imported_csv' | 'dukascopy' | 'yahoo' | 'mt5_ticks'
   compressedBytes: number
   nBars: number
+  /** Ticks del dataset (0 o ausente en datasets de velas). */
+  nTicks?: number
+  /** Nombre del fichero original importado, si se conoce. */
+  sourceName?: string | null
   dateFrom: number | null
   dateTo: number | null
   status: DataStatus

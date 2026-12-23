@@ -22,7 +22,7 @@ const symbolsSeed: SymbolRec[] = [
 ]
 
 const dataFilesSeed: DataFileRec[] = [
-  { id: 1, symbolId: 1, timeframe: 'tick', storageKind: 'dukascopy', compressedBytes: 842_000_000, nBars: 24_600_000, dateFrom: now - 5 * 365 * DAY, dateTo: now, status: 'ready', createdAt: now - 40 * DAY },
+  { id: 1, symbolId: 1, timeframe: 'tick', storageKind: 'mt5_ticks', compressedBytes: 172_000_000, nBars: 0, nTicks: 24_600_000, sourceName: 'EURUSD_ticks.csv', dateFrom: now - 5 * 365 * DAY, dateTo: now, status: 'ready', createdAt: now - 40 * DAY },
   { id: 2, symbolId: 1, timeframe: 'm1', storageKind: 'local_qfd', compressedBytes: 12_300_000, nBars: 1_890_000, dateFrom: now - 5 * 365 * DAY, dateTo: now, status: 'ready', createdAt: now - 39 * DAY },
   { id: 3, symbolId: 2, timeframe: 'm1', storageKind: 'dukascopy', compressedBytes: 9_900_000, nBars: 1_700_000, dateFrom: now - 3 * 365 * DAY, dateTo: now, status: 'ready', createdAt: now - 20 * DAY },
   { id: 4, symbolId: 2, timeframe: 'h1', storageKind: 'local_qfd', compressedBytes: 320_000, nBars: 26_000, dateFrom: now - 3 * 365 * DAY, dateTo: now, status: 'ready', createdAt: now - 20 * DAY },
@@ -841,6 +841,32 @@ export const api = {
     return typeof res === 'string' ? res : null
   },
 
+  /**
+   * Selector nativo para el export de ticks de MT5. En el navegador devuelve
+   * null: importar ticks guarda años de datos en el disco local, así que es
+   * cosa de la app de escritorio y no se simula.
+   */
+  async pickTickFile(): Promise<string | null> {
+    if (!isTauri()) return null
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const res = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Ticks exportados de MT5 (CSV)', extensions: ['csv', 'txt'] }],
+    })
+    return typeof res === 'string' ? res : null
+  },
+
+  /** Importa ticks MT5 de verdad: el motor los guarda localmente (.sqt) y devuelve el informe. */
+  async importTicksMt5FromPath(
+    path: string, symbolId: number,
+  ): Promise<{ dataset: DataFileRec; calidad: TickImportQuality }> {
+    const r = await realStrict<{ dataset: DataFileRec; calidad: TickImportQuality }>(
+      'import_ticks_mt5', { symbolId, path })
+    if (!r) throw new Error('La importación de ticks MT5 requiere la aplicación de escritorio.')
+    return r
+  },
+
   /** Importa un CSV de verdad: el motor lo lee, lo limpia y lo guarda como QFN. */
   async importDatasetFileFromPath(
     path: string, symbolId: number, timeframe: string,
@@ -1456,6 +1482,33 @@ export interface ExportVerificacion {
 export interface ExportResult {
   code: string
   verificacion: ExportVerificacion
+}
+
+// ── Diagnostico de calidad de un import de ticks MT5 ────────────────
+export interface TickImportQuality {
+  totalRows: number
+  ticks: number
+  skipped: number
+  skippedReasons: {
+    malformedColumns: number
+    invalidTimestamp: number
+    invalidPrice: number
+    sinCotizacionCompleta: number
+  }
+  /** Primer y último tick, hora del servidor en ms (sin convertir). */
+  dateFromMs: number
+  dateToMs: number
+  desordenados: number
+  duplicadosExactos: number
+  bidMayorAsk: number
+  spreadCero: number
+  spreadMin: number
+  spreadMediano: number
+  spreadP95: number
+  spreadMax: number
+  huecoMaxMs: number
+  ticksFinSemana: number
+  avisos: string[]
 }
 
 // ── Diagnostico de calidad de un CSV importado ─────────────────────

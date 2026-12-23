@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::datastore::{self, Qfn};
+use crate::engine::ticks::{self, TickImportReport, TickStoreWriter};
 use crate::engine::genetic::{self, BuildConfig, BuildReporter};
 use crate::engine::rules::Template;
 use crate::engine::types::{Bar, EngineCfg};
@@ -53,11 +54,15 @@ pub fn seed_templates(db: &Connection) -> rusqlite::Result<()> {
 #[serde(rename_all = "camelCase")]
 pub struct SymbolRow { pub id: i64, pub name: String, pub asset_class: String, pub pip_size: f64 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataFileRow {
     pub id: i64, pub symbol_id: i64, pub timeframe: String,
     pub storage_kind: String, pub compressed_bytes: i64, pub n_bars: i64,
+    /// Ticks del dataset (0 en datasets de velas).
+    pub n_ticks: i64,
+    /// Nombre del fichero original importado, si se conoce.
+    pub source_name: Option<String>,
     pub date_from: Option<i64>, pub date_to: Option<i64>, pub status: String, pub created_at: i64,
 }
 
@@ -269,13 +274,14 @@ pub fn list_symbols(state: State<AppState>) -> Result<Vec<SymbolRow>, String> {
 pub fn list_data_files(state: State<AppState>) -> Result<Vec<DataFileRow>, String> {
     let db = state.db.lock();
     let mut st = db.prepare(
-        "select id, symbol_id, timeframe, storage_kind, compressed_bytes, n_bars, date_from, date_to, status, created_at
+        "select id, symbol_id, timeframe, storage_kind, compressed_bytes, n_bars, n_ticks, source_name, date_from, date_to, status, created_at
          from data_files order by id").map_err(|e| e.to_string())?;
     let rows = st.query_map([], |r| {
         Ok(DataFileRow {
             id: r.get(0)?, symbol_id: r.get(1)?, timeframe: r.get(2)?,
             storage_kind: r.get(3)?, compressed_bytes: r.get(4)?, n_bars: r.get(5)?,
-            date_from: r.get(6)?, date_to: r.get(7)?, status: r.get(8)?, created_at: r.get(9)?,
+            n_ticks: r.get(6)?, source_name: r.get(7)?,
+            date_from: r.get(8)?, date_to: r.get(9)?, status: r.get(10)?, created_at: r.get(11)?,
         })
     }).map_err(|e| e.to_string())?
     .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
@@ -337,12 +343,182 @@ pub fn import_csv_registered(
     Ok((
         DataFileRow {
             id, symbol_id, timeframe: timeframe.to_string(), storage_kind: "imported_csv".into(),
-            compressed_bytes: 0, n_bars: report.n_bars,
+            compressed_bytes: 0, n_bars: report.n_bars, n_ticks: 0, source_name: None,
             date_from: Some(report.date_from), date_to: Some(report.date_to),
             status: "ready".into(), created_at: now_ts(),
         },
         calidad,
     ))
+}
+
+/// Importa ticks exportados de MT5: los parsea en streaming, los guarda en
+/// el formato local .sqt dentro del directorio de datos de la app y registra
+/// el dataset. El fichero original no se altera ni se copia a ningún sitio.
+///
+/// Async porque un histórico de años tarda: no debe bloquear la interfaz.
+/// La base de datos solo se toca al principio (comprobar el símbolo) y al
+/// final (registrar), no durante la lectura/escritura.
+#[tauri::command(async)]
+pub fn import_ticks_mt5(
+    app: AppHandle, state: State<AppState>, symbol_id: i64, path: String,
+) -> Result<serde_json::Value, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).ok();
+    {
+        let db = state.db.lock();
+        check_symbol_exists(&db, symbol_id)?;
+    }
+    let (dest, bytes, source_name, report) =
+        write_ticks_store(&dir, std::path::Path::new(&path))?;
+    let db = state.db.lock();
+    let dataset = register_ticks_dataset(&db, symbol_id, &dest, bytes, &source_name, &report)?;
+    Ok(serde_json::json!({ "dataset": dataset, "calidad": report }))
+}
+
+fn check_symbol_exists(db: &Connection, symbol_id: i64) -> Result<(), String> {
+    let exists: Option<i64> = db
+        .query_row("select id from symbols where id = ?1", q![symbol_id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if exists.is_none() {
+        return Err(format!("símbolo {symbol_id} no encontrado"));
+    }
+    Ok(())
+}
+
+/// Parsea el export MT5 en streaming escribiendo el .sqt local. Escribe a un
+/// fichero parcial y solo lo renombra al destino si todo sale bien: una
+/// importación fallida no deja dataset a medias ni pisa el anterior.
+fn write_ticks_store(
+    app_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(std::path::PathBuf, i64, String, TickImportReport), String> {
+    let source = std::fs::File::open(path).map_err(|e| {
+        format!("no se pudo abrir el fichero de ticks {}: {e}", path.display())
+    })?;
+    let source_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ticks.csv")
+        .to_string();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ticks")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect::<String>();
+    let dest = app_dir.join(format!("{stem}_tick.sqt"));
+    let partial = app_dir.join(format!("{stem}_tick.sqt.partial"));
+
+    let result = (|| -> Result<(i64, TickImportReport), String> {
+        let out = std::fs::File::create(&partial)
+            .map_err(|e| format!("no se pudo crear el fichero local de ticks: {e}"))?;
+        let mut writer = TickStoreWriter::new(out)?;
+        let mut write_error: Option<String> = None;
+        let reader = std::io::BufReader::new(source);
+        let report = ticks::parse_mt5_ticks(reader, &mut |tick| {
+            if write_error.is_none() {
+                if let Err(e) = writer.push(tick) {
+                    write_error = Some(e);
+                }
+            }
+        })?;
+        if let Some(e) = write_error {
+            return Err(e);
+        }
+        let (_meta, bytes) = writer.finish()?;
+        Ok((bytes as i64, report))
+    })();
+
+    match result {
+        Ok((bytes, report)) => {
+            std::fs::rename(&partial, &dest).map_err(|e| {
+                let _ = std::fs::remove_file(&partial);
+                format!("no se pudo guardar el fichero local de ticks: {e}")
+            })?;
+            Ok((dest, bytes, source_name, report))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(e)
+        }
+    }
+}
+
+/// Registra (o actualiza) el dataset de ticks del símbolo. Hay un dataset de
+/// ticks por símbolo: reimportar sustituye el anterior, como el CSV por
+/// símbolo+temporalidad. `date_from`/`date_to` van en segundos, igual que en
+/// los datasets de velas; el informe guardado conserva los ms exactos.
+fn register_ticks_dataset(
+    db: &Connection,
+    symbol_id: i64,
+    dest: &std::path::Path,
+    bytes: i64,
+    source_name: &str,
+    report: &TickImportReport,
+) -> Result<DataFileRow, String> {
+    let calidad = serde_json::to_value(report).map_err(|e| e.to_string())?;
+    db.execute(
+        "insert into data_files
+           (symbol_id, timeframe, storage_kind, file_path, compressed_bytes, n_bars, n_ticks,
+            source_name, quality_report, date_from, date_to, status, created_at)
+         values (?1, 'tick', 'mt5_ticks', ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, 'ready', ?9)
+         on conflict do update set file_path = excluded.file_path,
+            compressed_bytes = excluded.compressed_bytes, n_bars = 0,
+            n_ticks = excluded.n_ticks, source_name = excluded.source_name,
+            quality_report = excluded.quality_report,
+            date_from = excluded.date_from, date_to = excluded.date_to,
+            status = 'ready', created_at = excluded.created_at",
+        q![
+            symbol_id,
+            dest.to_string_lossy(),
+            bytes,
+            report.ticks,
+            source_name,
+            calidad.to_string(),
+            report.date_from_ms / 1000,
+            report.date_to_ms / 1000,
+            now_ts()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let id: i64 = db
+        .query_row(
+            "select id from data_files
+             where symbol_id = ?1 and timeframe = 'tick' and storage_kind = 'mt5_ticks'",
+            q![symbol_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(DataFileRow {
+        id,
+        symbol_id,
+        timeframe: "tick".into(),
+        storage_kind: "mt5_ticks".into(),
+        compressed_bytes: bytes,
+        n_bars: 0,
+        n_ticks: report.ticks,
+        source_name: Some(source_name.to_string()),
+        date_from: Some(report.date_from_ms / 1000),
+        date_to: Some(report.date_to_ms / 1000),
+        status: "ready".into(),
+        created_at: now_ts(),
+    })
+}
+
+/// Importación completa de ticks sin Tauri, para poder testearla.
+pub fn import_ticks_registered(
+    db: &Connection,
+    app_dir: &std::path::Path,
+    symbol_id: i64,
+    path: &std::path::Path,
+) -> Result<(DataFileRow, serde_json::Value), String> {
+    check_symbol_exists(db, symbol_id)?;
+    let (dest, bytes, source_name, report) = write_ticks_store(app_dir, path)?;
+    let dataset = register_ticks_dataset(db, symbol_id, &dest, bytes, &source_name, &report)?;
+    let calidad = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+    Ok((dataset, calidad))
 }
 
 #[tauri::command]
@@ -780,19 +956,22 @@ pub fn resample_dataset(
     data_file_id: i64,
     target_tf: String,
 ) -> Result<DataFileRow, String> {
-    let (symbol_id, source_tf, path) = {
+    let (symbol_id, source_tf, path, storage_kind) = {
         let db = state.db.lock();
-        let row: (i64, String, String) = db
+        let row: (i64, String, String, String) = db
             .query_row(
-                "select symbol_id, timeframe, file_path from data_files where id = ?1",
+                "select symbol_id, timeframe, file_path, storage_kind from data_files where id = ?1",
                 q![data_file_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("dataset {data_file_id} no encontrado"))?;
         row
     };
+    if storage_kind == "mt5_ticks" {
+        return Err("un dataset de ticks no se resamplea como velas; generar velas desde ticks es una iteración posterior".into());
+    }
     let bars = datastore::Qfn::read(std::path::Path::new(&path))
         .map_err(|e| format!("no se pudo leer el dataset: {e}"))?;
     let resampleados = datastore::resample(&bars, &source_tf, &target_tf)?;
@@ -824,7 +1003,7 @@ pub fn resample_dataset(
     Ok(DataFileRow {
         id, symbol_id, timeframe: target_tf, storage_kind: "local_qfd".into(),
         compressed_bytes: std::fs::metadata(&qfn_path).map(|m| m.len() as i64).unwrap_or(0),
-        n_bars: resampleados.len() as i64,
+        n_bars: resampleados.len() as i64, n_ticks: 0, source_name: None,
         date_from: Some(date_from), date_to: Some(date_to),
         status: "ready".into(), created_at: now_ts(),
     })
@@ -2148,15 +2327,18 @@ fn export_dataset_file(src: &std::path::Path, destination: &std::path::Path, for
 
 #[tauri::command]
 pub fn export_dataset(state: State<AppState>, data_file_id: i64, format: String, destination_path: String) -> Result<serde_json::Value, String> {
-    let path: String = {
+    let (path, storage_kind): (String, String) = {
         let db = state.db.lock();
         db.query_row(
-            "select df.file_path from data_files df where df.id = ?1",
+            "select df.file_path, df.storage_kind from data_files df where df.id = ?1",
             q![data_file_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional().map_err(|e| e.to_string())?
         .ok_or(format!("dataset {data_file_id} no encontrado"))?
     };
+    if storage_kind == "mt5_ticks" {
+        return Err("un dataset de ticks no se exporta como velas (csv/qfd)".into());
+    }
     let src = std::path::Path::new(&path);
     let destination = std::path::Path::new(&destination_path);
     let bytes = export_dataset_file(src, destination, &format)?;
@@ -2502,5 +2684,103 @@ mod tests {
             std::path::Path::new("no_existe_este_fichero.csv"),
         );
         assert!(err.is_err(), "debe fallar si el fichero no existe");
+    }
+
+    /// Importar ticks MT5: guarda el .sqt local, registra el dataset con su
+    /// informe y el almacenamiento se puede releer tick a tick.
+    #[test]
+    fn importar_ticks_mt5_registra_el_dataset_y_guarda_el_sqt() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')",
+            [],
+        )
+        .unwrap();
+        let sym = conn.last_insert_rowid();
+
+        let dir = std::env::temp_dir().join(format!("qf_ticks_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("GBPUSD_ticks.csv");
+        // Export MT5 sintético: TSV, CRLF y bid/ask en blanco según el tick.
+        std::fs::write(
+            &csv,
+            "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\r\n\
+             2026.01.02\t00:01:00.933\t1.34640\t1.34731\t\t\t6\r\n\
+             2026.01.02\t00:01:01.100\t\t1.34720\t\t\t4\r\n\
+             2026.01.02\t00:01:02.500\t1.34655\t\t\t\t2\r\n",
+        )
+        .unwrap();
+
+        let (row, calidad) = import_ticks_registered(&conn, &dir, sym, &csv)
+            .expect("la importación de ticks debe funcionar");
+        assert_eq!(row.timeframe, "tick");
+        assert_eq!(row.storage_kind, "mt5_ticks");
+        assert_eq!(row.n_ticks, 3);
+        assert_eq!(row.n_bars, 0);
+        assert_eq!(row.source_name.as_deref(), Some("GBPUSD_ticks.csv"));
+        assert_eq!(calidad["ticks"], 3);
+        assert_eq!(calidad["avisos"][0], "sin avisos: el fichero es limpio");
+
+        // El .sqt local existe, el original sigue intacto y no queda parcial.
+        let sqt = dir.join("GBPUSD_ticks_tick.sqt");
+        assert!(sqt.exists(), "falta el fichero .sqt");
+        assert!(!dir.join("GBPUSD_ticks_tick.sqt.partial").exists());
+        assert!(csv.exists());
+        let mut leidos = Vec::new();
+        let meta = crate::engine::ticks::read_tick_store_file(&sqt, &mut |t| leidos.push(*t))
+            .unwrap();
+        assert_eq!(meta.ticks, 3);
+        assert_eq!(leidos[1].bid, 1.34640, "bid arrastrado");
+        assert_eq!(leidos[2].ask, 1.34720, "ask arrastrado");
+
+        // Registrado en DB con informe de calidad guardado.
+        let (kind, n_ticks, informe): (String, i64, String) = conn
+            .query_row(
+                "select storage_kind, n_ticks, quality_report from data_files where id = ?1",
+                q![row.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "mt5_ticks");
+        assert_eq!(n_ticks, 3);
+        assert!(informe.contains("\"ticks\":3"), "{informe}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un fichero de velas no es de ticks: error claro, sin dataset ni
+    /// fichero parcial a medias.
+    #[test]
+    fn importar_velas_como_ticks_falla_sin_dejar_dataset() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')",
+            [],
+        )
+        .unwrap();
+        let sym = conn.last_insert_rowid();
+
+        let dir = std::env::temp_dir().join(format!("qf_ticks_mal_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("GBPUSD_H1.csv");
+        std::fs::write(
+            &csv,
+            "<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\n\
+             2026.01.02\t00:00:00\t1.34640\t1.34700\t1.34600\t1.34680\t1234\t0\t8\n",
+        )
+        .unwrap();
+
+        let err = import_ticks_registered(&conn, &dir, sym, &csv).unwrap_err();
+        assert!(err.contains("no parece un fichero de ticks de MT5"), "{err}");
+        let n: i64 = conn
+            .query_row("select count(*) from data_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "no debe quedar dataset a medias");
+        assert!(!dir.join("GBPUSD_H1_tick.sqt").exists());
+        assert!(!dir.join("GBPUSD_H1_tick.sqt.partial").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

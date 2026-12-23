@@ -74,6 +74,22 @@ test.describe('S21 Gestor de datos', () => {
     const body = await page.locator('body').textContent()
     expect(body).toMatch(/CSV importado/)
   })
+
+  test('S21-H3 ticks MT5: la lista los distingue y en navegador pide escritorio', async ({ page }) => {
+    await page.goto('/#/data-manager')
+    await expect(page.getByRole('table')).toBeVisible()
+    // El dataset de ticks se distingue de los de velas: origen y cantidad en ticks.
+    const filaTicks = page.getByRole('row').filter({ hasText: 'Ticks MT5' })
+    await expect(filaTicks).toBeVisible()
+    await expect(filaTicks).toContainText(/ticks/)
+    await expect(filaTicks.getByRole('button', { name: /exportar/i })).toHaveCount(0)
+    // En navegador no se simula la importación: aviso honesto de escritorio.
+    await page.getByRole('button', { name: /importar ticks mt5/i }).click()
+    await expect(page.getByRole('alert')).toContainText(/requiere la aplicación de escritorio/i)
+    await expect(page.getByText(/importados .* ticks/i)).toHaveCount(0)
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
+  })
 })
 
 test.describe('S20 Datos', () => {

@@ -19,7 +19,7 @@
 //! memoria para validarlo o agregarlo a velas. El original nunca se altera;
 //! el informe describe lo que hay, incluidos los problemas.
 
-use std::io::BufRead;
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde::Serialize;
@@ -565,6 +565,408 @@ pub fn aggregate_ticks(ticks: &[Tick], timeframe: &str) -> Result<Vec<Bar>, Stri
     Ok(bars)
 }
 
+// ── Almacenamiento local de ticks (.sqt) ─────────────────────────────
+//
+// Formato binario propio, versionado y en streaming en los dos sentidos:
+// años de ticks no se cargan enteros en memoria ni al escribir ni al leer.
+//
+// Cabecera fija de 48 bytes (little-endian):
+//   0..4   magia "SQTK"
+//   4..6   versión u16 (= 1)
+//   6..8   longitud de cabecera u16 (= 48)
+//   8..16  nº total de ticks u64        (se parchea al finalizar)
+//   16..24 primer tick, hora servidor en ms i64 (se parchea al finalizar)
+//   24..32 último tick, hora servidor en ms i64 (se parchea al finalizar)
+//   32..36 exponente de escala de precios u32 (= 8: precios × 10^8)
+//   36..40 finalizado u32 (0 mientras se escribe, 1 al cerrar bien)
+//   40..48 reservado (ceros)
+//
+// Después, bloques de hasta 8192 ticks. Cada bloque:
+//   u32 longitud del payload, u32 nº de ticks del bloque,
+//   u64 checksum FNV-1a del payload, y el payload.
+// El lector verifica el checksum del bloque ANTES de emitir sus ticks, así
+// un bloque corrupto no entrega ticks a medias; la memoria usada es la de
+// un bloque, no la del fichero.
+//
+// Cada tick en el payload, con varints LEB128 y zigzag para los firmados:
+//   delta de tiempo en ms respecto al tick anterior (puede ser negativo:
+//   el desorden del original se conserva, no se limpia),
+//   delta del bid escalado (bid × 10^8) respecto al tick anterior,
+//   spread escalado firmado (ask − bid) × 10^8,
+//   byte de marcas: bit0 bid cambió, bit1 ask cambió, bit2 hay FLAGS,
+//   y si hay FLAGS, su valor como varint zigzag.
+// Con precios típicos de forex (5 decimales) son unos 7 bytes por tick.
+// Los precios se guardan como enteros escalados: si un precio no es
+// representable con 8 decimales, la escritura falla con un error claro en
+// vez de redondearlo en silencio.
+//
+// Cierre: tráiler de 16 bytes, magia "SQEND001" + nº total de ticks u64.
+// Un fichero sin tráiler, sin finalizar, con otra versión o con un bloque
+// truncado/corrupto se rechaza con un error claro en español.
+
+const TICK_STORE_MAGIC: &[u8; 4] = b"SQTK";
+const TICK_STORE_TRAILER: &[u8; 8] = b"SQEND001";
+const TICK_STORE_VERSION: u16 = 1;
+const TICK_STORE_HEADER_LEN: u16 = 48;
+const TICK_STORE_PRICE_SCALE_EXP: u32 = 8;
+const TICK_STORE_PRICE_SCALE: f64 = 100_000_000.0;
+const TICK_STORE_BLOCK_TICKS: u32 = 8192;
+const TICK_STORE_MAX_BLOCK_BYTES: u32 = 16 * 1024 * 1024;
+
+/// Metadatos de un fichero de ticks almacenado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickStoreMeta {
+    pub version: u16,
+    pub ticks: i64,
+    pub date_from_ms: i64,
+    pub date_to_ms: i64,
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in data {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn write_uvarint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn write_svarint(out: &mut Vec<u8>, value: i64) {
+    write_uvarint(out, ((value << 1) ^ (value >> 63)) as u64);
+}
+
+/// Lector de varints sobre el payload de un bloque ya verificado.
+struct PayloadReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl PayloadReader<'_> {
+    fn uvarint(&mut self) -> Result<u64, String> {
+        let mut value: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            let byte = *self
+                .data
+                .get(self.pos)
+                .ok_or("fichero de ticks corrupto: bloque truncado")?;
+            self.pos += 1;
+            if shift == 63 && byte > 1 {
+                return Err("fichero de ticks corrupto: número demasiado grande".into());
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+            if shift >= 64 {
+                return Err("fichero de ticks corrupto: número demasiado grande".into());
+            }
+        }
+    }
+
+    fn svarint(&mut self) -> Result<i64, String> {
+        let raw = self.uvarint()?;
+        Ok(((raw >> 1) as i64) ^ -((raw & 1) as i64))
+    }
+
+    fn byte(&mut self) -> Result<u8, String> {
+        let byte = *self
+            .data
+            .get(self.pos)
+            .ok_or("fichero de ticks corrupto: bloque truncado")?;
+        self.pos += 1;
+        Ok(byte)
+    }
+}
+
+fn scale_price(price: f64) -> Result<i64, String> {
+    if !price.is_finite() || price <= 0.0 {
+        return Err(format!("precio de tick no válido para almacenar: {price}"));
+    }
+    let scaled = price * TICK_STORE_PRICE_SCALE;
+    let rounded = scaled.round();
+    // Tolerancia al error de representación f64, pero no a perder decimales:
+    // un precio con más de 8 decimales se rechaza en vez de redondearse.
+    if (scaled - rounded).abs() > (scaled.abs() * 1e-12).max(1e-3) {
+        return Err(format!(
+            "precio {price} con más de 8 decimales: no se puede almacenar sin perder precisión"
+        ));
+    }
+    if rounded.abs() > 9.0e18 {
+        return Err(format!("precio de tick demasiado grande para almacenar: {price}"));
+    }
+    Ok(rounded as i64)
+}
+
+/// Escritor en streaming del formato .sqt. Necesita `Seek` para parchear la
+/// cabecera al finalizar; el fichero solo se marca finalizado si `finish`
+/// completa, así una importación interrumpida no parece un dataset válido.
+pub struct TickStoreWriter<W: Write + Seek> {
+    writer: BufWriter<W>,
+    payload: Vec<u8>,
+    block_ticks: u32,
+    ticks: i64,
+    date_from_ms: i64,
+    date_to_ms: i64,
+    prev_time_ms: i64,
+    prev_bid_scaled: i64,
+}
+
+impl<W: Write + Seek> TickStoreWriter<W> {
+    pub fn new(inner: W) -> Result<Self, String> {
+        let mut writer = BufWriter::new(inner);
+        let mut header = [0u8; TICK_STORE_HEADER_LEN as usize];
+        header[0..4].copy_from_slice(TICK_STORE_MAGIC);
+        header[4..6].copy_from_slice(&TICK_STORE_VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&TICK_STORE_HEADER_LEN.to_le_bytes());
+        header[32..36].copy_from_slice(&TICK_STORE_PRICE_SCALE_EXP.to_le_bytes());
+        writer
+            .write_all(&header)
+            .map_err(|e| format!("no se pudo escribir la cabecera de ticks: {e}"))?;
+        Ok(Self {
+            writer,
+            payload: Vec::with_capacity(64 * 1024),
+            block_ticks: 0,
+            ticks: 0,
+            date_from_ms: 0,
+            date_to_ms: 0,
+            prev_time_ms: 0,
+            prev_bid_scaled: 0,
+        })
+    }
+
+    pub fn push(&mut self, tick: &Tick) -> Result<(), String> {
+        let bid_scaled = scale_price(tick.bid)?;
+        let ask_scaled = scale_price(tick.ask)?;
+        write_svarint(&mut self.payload, tick.time_ms.wrapping_sub(self.prev_time_ms));
+        write_svarint(&mut self.payload, bid_scaled.wrapping_sub(self.prev_bid_scaled));
+        write_svarint(&mut self.payload, ask_scaled.wrapping_sub(bid_scaled));
+        let mut marks = 0u8;
+        if tick.bid_changed {
+            marks |= 1;
+        }
+        if tick.ask_changed {
+            marks |= 2;
+        }
+        if tick.flags.is_some() {
+            marks |= 4;
+        }
+        self.payload.push(marks);
+        if let Some(flags) = tick.flags {
+            write_svarint(&mut self.payload, flags);
+        }
+        self.prev_time_ms = tick.time_ms;
+        self.prev_bid_scaled = bid_scaled;
+        if self.ticks == 0 {
+            self.date_from_ms = tick.time_ms;
+        }
+        self.date_to_ms = tick.time_ms;
+        self.ticks += 1;
+        self.block_ticks += 1;
+        if self.block_ticks >= TICK_STORE_BLOCK_TICKS {
+            self.flush_block()?;
+        }
+        Ok(())
+    }
+
+    fn flush_block(&mut self) -> Result<(), String> {
+        if self.block_ticks == 0 {
+            return Ok(());
+        }
+        let mut block_header = [0u8; 16];
+        block_header[0..4].copy_from_slice(&(self.payload.len() as u32).to_le_bytes());
+        block_header[4..8].copy_from_slice(&self.block_ticks.to_le_bytes());
+        block_header[8..16].copy_from_slice(&fnv1a(&self.payload).to_le_bytes());
+        self.writer
+            .write_all(&block_header)
+            .and_then(|()| self.writer.write_all(&self.payload))
+            .map_err(|e| format!("no se pudo escribir el bloque de ticks: {e}"))?;
+        self.payload.clear();
+        self.block_ticks = 0;
+        Ok(())
+    }
+
+    /// Cierra el fichero: último bloque, cabecera parcheada y tráiler.
+    /// Devuelve los metadatos y el tamaño total en bytes.
+    pub fn finish(mut self) -> Result<(TickStoreMeta, u64), String> {
+        self.flush_block()?;
+        self.writer
+            .flush()
+            .map_err(|e| format!("no se pudo cerrar el fichero de ticks: {e}"))?;
+        let inner = self.writer.get_mut();
+        inner
+            .seek(SeekFrom::Start(8))
+            .and_then(|_| inner.write_all(&(self.ticks as u64).to_le_bytes()))
+            .and_then(|_| inner.write_all(&self.date_from_ms.to_le_bytes()))
+            .and_then(|_| inner.write_all(&self.date_to_ms.to_le_bytes()))
+            .and_then(|_| inner.seek(SeekFrom::Start(36)))
+            .and_then(|_| inner.write_all(&1u32.to_le_bytes()))
+            .and_then(|_| inner.seek(SeekFrom::End(0)))
+            .and_then(|_| inner.write_all(TICK_STORE_TRAILER))
+            .and_then(|_| inner.write_all(&(self.ticks as u64).to_le_bytes()))
+            .and_then(|_| inner.flush())
+            .map_err(|e| format!("no se pudo finalizar el fichero de ticks: {e}"))?;
+        let bytes = inner
+            .seek(SeekFrom::End(0))
+            .map_err(|e| format!("no se pudo medir el fichero de ticks: {e}"))?;
+        Ok((
+            TickStoreMeta {
+                version: TICK_STORE_VERSION,
+                ticks: self.ticks,
+                date_from_ms: self.date_from_ms,
+                date_to_ms: self.date_to_ms,
+            },
+            bytes,
+        ))
+    }
+}
+
+fn read_exact_or_corrupt<R: Read>(reader: &mut R, buf: &mut [u8], que: &str) -> Result<(), String> {
+    reader
+        .read_exact(buf)
+        .map_err(|_| format!("fichero de ticks corrupto o incompleto: falta {que}"))
+}
+
+/// Lee un fichero .sqt en streaming llamando a `on_tick` por cada tick.
+/// Verifica versión, finalización, checksum de cada bloque antes de emitir
+/// sus ticks, y que el total y el rango coinciden con la cabecera.
+pub fn read_tick_store<R: Read>(
+    reader: R,
+    on_tick: &mut dyn FnMut(&Tick),
+) -> Result<TickStoreMeta, String> {
+    let mut reader = BufReader::new(reader);
+    let mut header = [0u8; TICK_STORE_HEADER_LEN as usize];
+    read_exact_or_corrupt(&mut reader, &mut header, "la cabecera")?;
+    if &header[0..4] != TICK_STORE_MAGIC {
+        return Err("no es un fichero de ticks de SophieQuant (.sqt)".into());
+    }
+    let version = u16::from_le_bytes(header[4..6].try_into().unwrap());
+    if version != TICK_STORE_VERSION {
+        return Err(format!(
+            "versión de fichero de ticks no soportada: {version} (esta versión de SophieQuant lee la {TICK_STORE_VERSION})"
+        ));
+    }
+    let header_len = u16::from_le_bytes(header[6..8].try_into().unwrap());
+    if header_len != TICK_STORE_HEADER_LEN {
+        return Err("fichero de ticks corrupto: cabecera inesperada".into());
+    }
+    let total = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    let date_from_ms = i64::from_le_bytes(header[16..24].try_into().unwrap());
+    let date_to_ms = i64::from_le_bytes(header[24..32].try_into().unwrap());
+    let scale_exp = u32::from_le_bytes(header[32..36].try_into().unwrap());
+    if scale_exp != TICK_STORE_PRICE_SCALE_EXP {
+        return Err(format!(
+            "fichero de ticks con escala de precios no soportada: 10^{scale_exp}"
+        ));
+    }
+    let finalized = u32::from_le_bytes(header[36..40].try_into().unwrap());
+    if finalized != 1 {
+        return Err(
+            "fichero de ticks incompleto: la importación no llegó a finalizarse".into(),
+        );
+    }
+
+    let mut ticks: i64 = 0;
+    let mut first_ms: i64 = 0;
+    let mut last_ms: i64 = 0;
+    let mut prev_time_ms: i64 = 0;
+    let mut prev_bid_scaled: i64 = 0;
+    loop {
+        let mut first8 = [0u8; 8];
+        read_exact_or_corrupt(&mut reader, &mut first8, "el cierre del fichero")?;
+        if &first8 == TICK_STORE_TRAILER {
+            let mut total_bytes = [0u8; 8];
+            read_exact_or_corrupt(&mut reader, &mut total_bytes, "el total de ticks del cierre")?;
+            let trailer_total = u64::from_le_bytes(total_bytes);
+            if trailer_total != total || ticks as u64 != total {
+                return Err(format!(
+                    "fichero de ticks corrupto: la cabecera anuncia {total} ticks y se han leído {ticks}"
+                ));
+            }
+            if ticks > 0 && (first_ms != date_from_ms || last_ms != date_to_ms) {
+                return Err(
+                    "fichero de ticks corrupto: el rango de fechas no coincide con la cabecera"
+                        .into(),
+                );
+            }
+            return Ok(TickStoreMeta {
+                version,
+                ticks,
+                date_from_ms,
+                date_to_ms,
+            });
+        }
+        let payload_len = u32::from_le_bytes(first8[0..4].try_into().unwrap());
+        let block_ticks = u32::from_le_bytes(first8[4..8].try_into().unwrap());
+        if payload_len > TICK_STORE_MAX_BLOCK_BYTES || block_ticks > TICK_STORE_BLOCK_TICKS {
+            return Err("fichero de ticks corrupto: bloque con tamaño imposible".into());
+        }
+        let mut checksum_bytes = [0u8; 8];
+        read_exact_or_corrupt(&mut reader, &mut checksum_bytes, "el checksum de un bloque")?;
+        let checksum = u64::from_le_bytes(checksum_bytes);
+        let mut payload = vec![0u8; payload_len as usize];
+        read_exact_or_corrupt(&mut reader, &mut payload, "un bloque de ticks")?;
+        if fnv1a(&payload) != checksum {
+            return Err("fichero de ticks corrupto: un bloque no supera su checksum".into());
+        }
+        let mut cursor = PayloadReader { data: &payload, pos: 0 };
+        for _ in 0..block_ticks {
+            let time_ms = prev_time_ms.wrapping_add(cursor.svarint()?);
+            let bid_scaled = prev_bid_scaled.wrapping_add(cursor.svarint()?);
+            let spread_scaled = cursor.svarint()?;
+            let marks = cursor.byte()?;
+            let flags = if marks & 4 != 0 {
+                Some(cursor.svarint()?)
+            } else {
+                None
+            };
+            let tick = Tick {
+                time_ms,
+                bid: bid_scaled as f64 / TICK_STORE_PRICE_SCALE,
+                ask: bid_scaled.wrapping_add(spread_scaled) as f64 / TICK_STORE_PRICE_SCALE,
+                bid_changed: marks & 1 != 0,
+                ask_changed: marks & 2 != 0,
+                flags,
+            };
+            if ticks == 0 {
+                first_ms = time_ms;
+            }
+            last_ms = time_ms;
+            prev_time_ms = time_ms;
+            prev_bid_scaled = bid_scaled;
+            ticks += 1;
+            on_tick(&tick);
+        }
+        if cursor.pos != payload.len() {
+            return Err("fichero de ticks corrupto: sobran bytes en un bloque".into());
+        }
+    }
+}
+
+/// Lee un fichero .sqt de disco en streaming.
+pub fn read_tick_store_file(
+    path: &Path,
+    on_tick: &mut dyn FnMut(&Tick),
+) -> Result<TickStoreMeta, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("no se pudo abrir el fichero de ticks {}: {e}", path.display()))?;
+    read_tick_store(file, on_tick)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,5 +1138,96 @@ mod tests {
         assert_eq!(report.ticks, 1);
         assert_eq!(ticks[0].bid, 1.10000);
         assert_eq!(ticks[0].ask, 1.10010);
+    }
+
+    fn ticks_de_ejemplo() -> Vec<Tick> {
+        // Incluye bid/ask arrastrados (marcas de cambio), flags y un
+        // duplicado/desorden para comprobar que se conserva tal cual.
+        let text = format!(
+            "{HEADER}\
+             2026.01.02\t00:01:00.933\t1.34640\t1.34731\t\t\t6\r\n\
+             2026.01.02\t00:01:01.100\t\t1.34720\t\t\t4\r\n\
+             2026.01.02\t00:01:02.500\t1.34655\t\t\t\t2\r\n\
+             2026.01.02\t00:01:02.500\t1.34655\t1.34720\t\t\t6\r\n\
+             2026.01.02\t00:01:01.000\t1.34650\t1.34710\t\t\t6\r\n"
+        );
+        parse(&text).unwrap().0
+    }
+
+    #[test]
+    fn almacenamiento_roundtrip_en_streaming() {
+        let ticks = ticks_de_ejemplo();
+        let mut writer = TickStoreWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        for tick in &ticks {
+            writer.push(tick).unwrap();
+        }
+        let (meta, bytes) = writer.finish().unwrap();
+        assert_eq!(meta.ticks, ticks.len() as i64);
+        assert_eq!(meta.date_from_ms, ticks.first().unwrap().time_ms);
+        assert_eq!(meta.date_to_ms, ticks.last().unwrap().time_ms);
+        assert!(bytes > 48);
+
+        // Reconstruir los bytes: finish consume el writer, así que se
+        // repite la escritura sobre un Cursor accesible.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = TickStoreWriter::new(&mut cursor).unwrap();
+            for tick in &ticks {
+                writer.push(tick).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let data = cursor.into_inner();
+        assert_eq!(data.len() as u64, bytes);
+        let mut leidos: Vec<Tick> = Vec::new();
+        let meta2 = read_tick_store(std::io::Cursor::new(&data), &mut |t| leidos.push(*t)).unwrap();
+        assert_eq!(meta2, meta);
+        assert_eq!(leidos, ticks);
+    }
+
+    #[test]
+    fn almacenamiento_rechaza_corrupto_truncado_y_otra_version() {
+        let ticks = ticks_de_ejemplo();
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = TickStoreWriter::new(&mut cursor).unwrap();
+            for tick in &ticks {
+                writer.push(tick).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let data = cursor.into_inner();
+
+        // Un byte cambiado en el payload: el checksum del bloque lo caza
+        // antes de emitir ningún tick de ese bloque.
+        let mut corrupto = data.clone();
+        let pos = corrupto.len() - 20;
+        corrupto[pos] ^= 0xff;
+        let mut emitidos = 0;
+        let err = read_tick_store(std::io::Cursor::new(&corrupto), &mut |_| emitidos += 1)
+            .unwrap_err();
+        assert!(err.contains("corrupto"), "{err}");
+        assert_eq!(emitidos, 0);
+
+        // Truncado sin tráiler.
+        let err = read_tick_store(std::io::Cursor::new(&data[..data.len() - 10]), &mut |_| {})
+            .unwrap_err();
+        assert!(err.contains("corrupto o incompleto"), "{err}");
+
+        // Otra versión.
+        let mut otra_version = data.clone();
+        otra_version[4] = 99;
+        let err = read_tick_store(std::io::Cursor::new(&otra_version), &mut |_| {}).unwrap_err();
+        assert!(err.contains("versión"), "{err}");
+
+        // Sin finalizar (importación interrumpida).
+        let mut sin_finalizar = data.clone();
+        sin_finalizar[36] = 0;
+        let err = read_tick_store(std::io::Cursor::new(&sin_finalizar), &mut |_| {}).unwrap_err();
+        assert!(err.contains("incompleto"), "{err}");
+
+        // No es un .sqt.
+        let err = read_tick_store(std::io::Cursor::new(b"hola".to_vec()), &mut |_| {}).unwrap_err();
+        assert!(err.contains("corrupto o incompleto") || err.contains("no es un fichero"), "{err}");
     }
 }
