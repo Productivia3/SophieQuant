@@ -109,11 +109,12 @@ create table if not exists app_settings (
 create table if not exists strategy_verdicts (
   id integer primary key autoincrement,
   strategy_id integer not null references strategies(id) on delete cascade,
-  check_key text not null check (check_key in ('walkForward','monteCarlo','spp','perfil')),
+  check_key text not null check (check_key in ('walkForward','monteCarlo','spp','perfil','holdout')),
   estado text not null check (estado in ('pass','warn','fail','pending')),
   detalle text not null default '',
   valor real,
   method_version integer not null default 0,
+  fingerprint text,
   calculado_en integer not null default (unixepoch())
 );
 create index if not exists idx_verdicts_strategy

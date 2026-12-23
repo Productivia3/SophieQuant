@@ -13,7 +13,7 @@ interface Props {
   className?: string
 }
 
-const CHECKS = ['walkForward', 'monteCarlo', 'spp', 'perfil'] as const
+const CHECKS = ['walkForward', 'monteCarlo', 'spp', 'perfil', 'holdout'] as const
 
 /**
  * Tarjeta de veredictos: el resultado de las cuatro pruebas de robustez de una
@@ -68,7 +68,7 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
       <header className="mb-2 flex items-center gap-2">
         <h2 className="text-sm font-semibold text-muted">{title}</h2>
         <span className="text-xs text-muted">
-          OOS ≥ 30 trades · Walk-forward ≥ 50 % · Monte Carlo 6/6 · SPP todo PASS · meseta en parámetros activos
+          Entrenamiento 50 % · validación OOS 30 % (≥ 30 operaciones, rentable, drawdown ≤ 30 %) · holdout final 20 % · Monte Carlo 6/6 · SPP y meseta en entrenamiento
         </span>
         {canCompute && desktopAvailable && (
           <Button
@@ -84,6 +84,10 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
       </header>
 
       {msg && <p className="mb-2 text-xs text-muted">{msg}</p>}
+      <p className="mb-2 text-xs text-muted">
+        En sencillo: la estrategia solo se busca en el primer tramo. Después debe seguir ganando en un tramo que no vio
+        (validación) y en el tramo final guardado (holdout). Si falta evidencia, no aprueba: nunca hay un verde sin motivo.
+      </p>
       {!desktopAvailable && (
         <p className="mb-2 text-xs text-warning" role="status">
           El veredicto requiere la aplicación de escritorio; el navegador no calcula ni inventa resultados de robustez.
@@ -96,7 +100,7 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
       {!busy && rows.length === 0 && (loaded || !desktopAvailable) && (
         <p className="py-3 text-sm text-muted">
           Todavía no hay veredictos calculados para estas estrategias. {desktopAvailable
-            ? 'Pulsa «Calcular veredictos» para correr las cuatro pruebas con el motor real.'
+            ? 'Pulsa «Calcular veredictos» para correr las cinco pruebas con el motor real.'
             : 'Abre SophieQuant de escritorio para ejecutar las comprobaciones reales.'}
         </p>
       )}
@@ -112,6 +116,9 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
               </span>
             )}
           </div>
+          {r.avisoComparaciones && (
+            <p className="mb-1 text-xs text-warning" role="note">{r.avisoComparaciones}</p>
+          )}
           <ul className="grid gap-1 md:grid-cols-2">
             {CHECKS.map(k => {
               const c = r.checks[k]
@@ -119,7 +126,7 @@ export function VerdictCard({ strategyIds, title = 'Veredictos de robustez', can
                 <li key={k} className="flex items-center gap-2 text-xs">
                   <Badge tone={estadoTone(c.estado)} label={estadoTexto(c.estado)} />
                   <span className="w-44 shrink-0 text-muted">{VERDICT_LABELS[k]}</span>
-                  <span className="truncate text-text">{c.detalle}</span>
+                  <span className="text-text">{c.detalle}</span>
                 </li>
               )
             })}

@@ -434,6 +434,21 @@ durante las Fases 2 y 3.
 | R4.5 | Implementar recomendación/ranking transparente por evidencias de robustez, sin bloquear exportación a quien supera filtros de creación. | Test prueba que un candidato con filtro base aprobado pero gate de robustez fallido se puede exportar, pero no se etiqueta como robusto ni se recomienda por encima de uno mejor validado sin explicación. |
 | R4.6 | Invalidar resultados al cambiar estrategia, dataset, configuración del motor o versión de fórmula. | Un cambio en cada uno de esos campos invalida score/veredicto; no se reutiliza evidencia perteneciente a otra corrida. |
 
+**Avance H6 (2026-12-23, local, pendiente de CI y de calibración con datos
+reales):** segmentos entrenamiento 50 % / validación OOS 30 % / holdout
+final 20 % sin solape; la búsqueda, Monte Carlo, SPP y perfil solo leen
+entrenamiento, la calificación usa validación y el holdout es lectura final
+en la ficha. Señal de vela cerrada ejecutada en la apertura siguiente y
+cierre forzado al final de cada tramo. WFE solo vale si entrenamiento y
+validación ganan, con mínimo de operaciones y drawdown ≤ 30 %. Sin
+evidencia suficiente o con NaN nunca hay PASS. SPP aprueba por perturbar
+parámetros (incluida la salida, 20 intentos); revertir señales es
+diagnóstico, no puerta. Perfil en meseta contigua sobre entrenamiento,
+también SL/TP. Veredictos con huella de regla/datos/configuración/versión
+e invalidación al editar la regla; aviso de comparaciones múltiples con el
+número de candidatos probados. Queda pendiente la calibración final con
+ticks/paridad MT5 (R2.5–R2.7) y la revisión en Windows.
+
 **Gate de fase:** overfitting, falta de datos y gates fallidos no producen falsos
 PASS; la recomendación no se confunde con garantía de rentabilidad.
 

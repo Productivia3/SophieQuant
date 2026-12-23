@@ -390,11 +390,32 @@ impl Rng {
     pub fn range_i(&mut self, hi: usize) -> usize { (self.next() * hi as f64) as usize % hi.max(1) }
 }
 
+/// Segmentos temporales H6, en orden y sin solape: entrenamiento (50 %),
+/// validación OOS (30 %) y holdout final (20 %). La búsqueda solo lee el
+/// entrenamiento; la calificación usa la validación; el holdout no se usa
+/// para buscar, ordenar ni calificar en el generador, solo como lectura
+/// final en la ficha. Si se usa para elegir entre muchas estrategias, deja
+/// de ser intocable: por eso la ficha avisa de comparaciones múltiples.
+pub const TRAIN_FRACTION: f64 = 0.5;
+pub const VALIDATION_END_FRACTION: f64 = 0.8;
+pub fn segment_bounds(n: usize) -> (usize, usize) {
+    ((n as f64 * TRAIN_FRACTION) as usize, (n as f64 * VALIDATION_END_FRACTION) as usize)
+}
+pub fn train_bars(bars: &[Bar]) -> &[Bar] { &bars[..segment_bounds(bars.len()).0] }
+
+/// Métricas de una regla dentro de un segmento `[start, end)`, con las
+/// velas anteriores solo como calentamiento de indicadores.
+pub fn segment_metrics(bars: &[Bar], rule: &Rule, cfg: &EngineCfg, start: usize, end: usize) -> Metrics {
+    backtest::run_rule_range(bars, rule, cfg, start, end)
+        .map(|o| o.metrics).unwrap_or_default()
+}
+
 /// Monte Carlo bootstrap sobre retornos diarios: 240 pasos resampleados con
 /// reemplazo. Ruina = toque de -30% desde el peak en cualquier momento.
+/// Sin retornos no hay evidencia: ruina 1, nunca supervivencia perfecta.
 pub fn bootstrap_mc(rets: &[f64], trials: usize, seed: u64) -> Value {
-    if rets.is_empty() {
-        return json!({ "trials": 0, "p5": 0.0, "p50": 0.0, "p95": 0.0, "ruinProb": 0.0 });
+    if rets.is_empty() || trials == 0 || rets.iter().any(|r| !r.is_finite()) {
+        return json!({ "trials": 0, "p5": 0.0, "p50": 0.0, "p95": 0.0, "ruinProb": 1.0, "seed": seed });
     }
     let mut rng = Rng::new(seed);
     let mut finals: Vec<f64> = Vec::with_capacity(trials);
@@ -414,7 +435,7 @@ pub fn bootstrap_mc(rets: &[f64], trials: usize, seed: u64) -> Value {
     finals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let t = trials.max(1) as f64;
     json!({
-        "trials": trials,
+        "trials": trials, "seed": seed,
         "p5": round2(pct(&finals, 0.05)),
         "p50": round2(pct(&finals, 0.5)),
         "p95": round2(pct(&finals, 0.95)),
@@ -461,6 +482,15 @@ pub fn rule_with_param(rule: &Rule, slot: usize, value: f64) -> Option<Rule> {
 /// condición quedaría inválida, conserva su valor original.
 pub fn perturb_rule(rule: &Rule, next_rand: &mut dyn FnMut() -> f64) -> Rule {
     let mut out = rule.clone();
+    // La gestión de salida también se perturba: una regla de solo patrones
+    // no tiene parámetros de entrada y, sin esto, SPP/Monte Carlo serían
+    // tautológicos (perturbar nada y aprobar siempre).
+    let f = |v: f64, r: &mut dyn FnMut() -> f64| {
+        if v > 0.0 { round2(v * (1.0 + (r() - 0.5) * 0.2)).max(0.1) } else { v }
+    };
+    out.exit.sl_atr_mult = f(out.exit.sl_atr_mult, next_rand);
+    out.exit.tp_atr_mult = f(out.exit.tp_atr_mult, next_rand);
+    out.exit.trailing_atr_mult = f(out.exit.trailing_atr_mult, next_rand);
     for idx in 0..out.conditions.len() {
         let cond = out.conditions[idx].clone();
         let params: Vec<f64> = cond.numeric_params().iter()
@@ -477,21 +507,37 @@ pub fn perturb_rule(rule: &Rule, next_rand: &mut dyn FnMut() -> f64) -> Rule {
     out
 }
 
-/// Walk-forward simple: train en el 60% inicial, eval OOS en el 40% final.
-/// WFE = 100 × PF(OOS) / PF(IS), con tope 150%.
+/// Walk-forward honesto: entrenamiento 50 % inicial, validación OOS el
+/// siguiente 30 % (el 20 % final es holdout y aquí no se lee).
+/// WFE = 100 × PF(validación) / PF(entrenamiento), con tope 150 %, pero
+/// solo vale si ambos tramos ganan (PF > 1 y beneficio neto > 0): perder
+/// «solo la mitad» fuera de muestra no es aprobar.
+pub fn walk_forward(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Value {
+    let (train_end, validation_end) = segment_bounds(bars.len());
+    let is = segment_metrics(bars, rule, cfg, 0, train_end);
+    let oos = segment_metrics(bars, rule, cfg, train_end, validation_end);
+    let profitable = |m: &Metrics| m.net_profit > 0.0 && m.profit_factor > 1.0
+        && m.net_profit.is_finite() && m.profit_factor.is_finite();
+    let wfe = if profitable(&is) && profitable(&oos) {
+        (100.0 * oos.profit_factor / is.profit_factor).min(150.0)
+    } else { 0.0 };
+    json!({
+        "wfe": round1(wfe),
+        "trainBars": train_end,
+        "validationBars": validation_end - train_end,
+        "holdoutBars": bars.len() - validation_end,
+        "train": metrics_json(&is),
+        "validation": metrics_json(&oos),
+    })
+}
+
 pub fn wfe_of_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> f64 {
-    let cut = (bars.len() * 6 / 10).max(60);
-    if bars.len().saturating_sub(cut) < 60 { return 0.0 }
-    let is = backtest::run_rule(&bars[..cut], rule, cfg).unwrap_or_default();
-    let oos = backtest::run_rule(&bars[cut..], rule, cfg).unwrap_or_default();
-    if is.metrics.profit_factor <= 0.01 { return 0.0 }
-    (100.0 * oos.metrics.profit_factor / is.metrics.profit_factor).min(150.0)
+    walk_forward(bars, rule, cfg)["wfe"].as_f64().unwrap_or(0.0)
 }
 
 pub fn wfe_oos_trade_count_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> u32 {
-    let cut = (bars.len() * 6 / 10).max(60);
-    if bars.len().saturating_sub(cut) < 60 { return 0 }
-    backtest::run_rule(&bars[cut..], rule, cfg).unwrap_or_default().metrics.n_trades
+    let (train_end, validation_end) = segment_bounds(bars.len());
+    segment_metrics(bars, rule, cfg, train_end, validation_end).n_trades
 }
 
 pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> u32 {
@@ -536,14 +582,18 @@ pub fn run_grid(
                 .and_then(|r| if slots.len() > 1 {
                     rule_with_param(&r, 1, round1(*b).max(2.0))
                 } else { Some(r) });
+            // La rejilla escoge solo con entrenamiento. En modo WF se
+            // enseña el WFE de validación, pero la «mejor» celda no se
+            // elige mirando la validación, o dejaría de ser examen.
+            let train = train_bars(&core.bars);
             let out = variante.as_ref()
-                .map(|r| backtest::run_rule(&core.bars, r, cfg).unwrap_or_default())
+                .map(|r| backtest::run_rule(train, r, cfg).unwrap_or_default())
                 .unwrap_or_default();
             let (cell, score) = if kind == "wf" {
                 let wfe = variante.as_ref()
                     .map(|r| round1(wfe_of_rule(&core.bars, r, cfg)))
                     .unwrap_or(0.0);
-                let sc = wfe - out.metrics.max_dd * 0.3;
+                let sc = out.metrics.profit_factor - out.metrics.max_dd * 0.01;
                 let verdict = if wfe >= 50.0 { "pass" } else if wfe >= 35.0 { "warn" } else { "fail" };
                 (json!({ "a": a, "b": b, "wfe": wfe, "maxDD": round1(out.metrics.max_dd), "verdict": verdict }), sc)
             } else {
@@ -557,11 +607,18 @@ pub fn run_grid(
             cells.push(cell);
         }
     }
-    Ok(json!({ "aValues": a_vals, "bValues": b_vals, "cells": cells, "best": best }))
+    Ok(json!({
+        "aValues": a_vals, "bValues": b_vals, "cells": cells, "best": best,
+        "segmento": "entrenamiento (primer 50 %); WFE solo se muestra, no escoge la mejor celda",
+    }))
 }
 
-/// Perfil de optimización estilo Pardo: barrido de un parámetro de la regla
-/// con net por valor y clasificación de la forma (meseta/unimodal/puntual).
+/// Perfil de optimización estilo Pardo: barrido de un parámetro con net por
+/// valor y clasificación de la forma, SOLO sobre el tramo de entrenamiento
+/// (perfilar sobre validación/holdout sería elegir parámetros con el examen).
+/// En sencillo: «meseta» = muchos valores vecinos ganan parecido, la
+/// estrategia no depende de un número exacto; «puntual» = solo un pico
+/// estrecho gana, sospechoso de haber memorizado el pasado.
 pub fn opt_profile(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset QFN cargable — importa el CSV primero", core.id));
@@ -569,11 +626,38 @@ pub fn opt_profile(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String
     opt_profile_axis(core, cfg, 0)
 }
 
+/// Huecos perfilables: parámetros de condiciones + SL/TP de la salida, para
+/// que una regla de solo patrones también tenga perfil (antes quedaba sin
+/// perfiles y eso no podía contar como aprobado).
+fn profile_slots(rule: &Rule) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = rule_param_slots(rule)
+        .into_iter().map(|(_, _, v, etiqueta)| (etiqueta, v)).collect();
+    out.push(("Stop loss (×ATR)".into(), rule.exit.sl_atr_mult));
+    if rule.exit.tp_atr_mult > 0.0 {
+        out.push(("Take profit (×ATR)".into(), rule.exit.tp_atr_mult));
+    }
+    out
+}
+
+fn rule_with_profile_param(rule: &Rule, slot: usize, value: f64) -> Option<Rule> {
+    let cond_slots = rule_param_slots(rule).len();
+    if slot < cond_slots {
+        return rule_with_param(rule, slot, value);
+    }
+    let mut next = rule.clone();
+    match slot - cond_slots {
+        0 => next.exit.sl_atr_mult = value,
+        1 => next.exit.tp_atr_mult = value,
+        _ => return None,
+    }
+    next.validate().ok().map(|_| next)
+}
+
 pub fn opt_profile_all(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset QFN cargable — importa el CSV primero", core.id));
     }
-    let slots = rule_param_slots(&core.effective_rule(cfg));
+    let slots = profile_slots(&core.effective_rule(cfg));
     let profiles: Result<Vec<Value>, String> = (0..slots.len())
         .map(|i| opt_profile_axis(core, cfg, i))
         .collect();
@@ -581,25 +665,64 @@ pub fn opt_profile_all(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, St
     if profiles.is_empty() {
         return Err("La estrategia no tiene parámetros activos que perfilar.".into());
     }
-    Ok(json!({ "profiles": profiles }))
+    Ok(json!({ "profiles": profiles, "segmento": "entrenamiento (primer 50 %)" }))
+}
+
+/// Forma del perfil a partir de valores y nets, sin trampas:
+/// - el mejor net debe ser positivo y finito;
+/// - «meseta» exige una zona CONTIGUA alrededor del mejor, de al menos
+///   3 puntos y la mitad del rango barrido, con nets ≥ 80 % del mejor,
+///   y el mejor no puede estar en un borde (si el pico está fuera del
+///   rango barrido, no sabemos si es meseta);
+/// - «unimodal» exige zona contigua ≥ 20 % del rango;
+/// - en cualquier otro caso, «puntual».
+fn profile_shape(vals: &[f64], nets: &[f64]) -> (&'static str, f64, f64) {
+    if vals.len() != nets.len() || vals.len() < 3 || nets.iter().any(|n| !n.is_finite()) {
+        return ("puntual", vals.first().copied().unwrap_or(0.0), vals.first().copied().unwrap_or(0.0));
+    }
+    let ib = nets.iter().cloned().enumerate()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|x| x.0).unwrap_or(0);
+    let best = nets[ib];
+    if best <= 0.0 {
+        return ("puntual", vals[ib], vals[ib]);
+    }
+    let mut lo = ib;
+    while lo > 0 && nets[lo - 1] >= best * 0.8 { lo -= 1; }
+    let mut hi = ib;
+    while hi + 1 < nets.len() && nets[hi + 1] >= best * 0.8 { hi += 1; }
+    let span = vals[vals.len() - 1] - vals[0];
+    let width = vals[hi] - vals[lo];
+    let puntos = hi - lo + 1;
+    let shape = if span > 0.0 && puntos >= 3 && width >= span * 0.5
+        && ((ib > 0 && ib + 1 < vals.len()) || width >= span * 0.9) {
+        "meseta"
+    } else if span > 0.0 && puntos >= 2 && width >= span * 0.2 {
+        "unimodal"
+    } else {
+        "puntual"
+    };
+    (shape, vals[lo], vals[hi])
 }
 
 fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, slot: usize) -> Result<Value, String> {
     let rule = core.effective_rule(cfg);
-    let slots = rule_param_slots(&rule);
-    let Some((_, _, base_value, etiqueta)) = slots.get(slot) else {
+    let slots = profile_slots(&rule);
+    let Some((etiqueta, base_value)) = slots.get(slot) else {
         return Err(format!("El parámetro {} no está activo.", slot + 1));
     };
+    let train = train_bars(&core.bars);
     let n = 12;
-    let base = base_value.abs().max(1.0);
-    let vals: Vec<f64> = (0..n)
-        .map(|i| round1(base * (0.3 + 2.2 * i as f64 / (n - 1) as f64)).max(2.0))
+    let base = base_value.abs().max(0.5);
+    let mut vals: Vec<f64> = (0..n)
+        .map(|i| round2(base * (0.3 + 2.2 * i as f64 / (n - 1) as f64)).max(0.1))
         .collect();
+    vals.dedup();
     let mut points: Vec<Value> = Vec::new();
-    let mut nets: Vec<f64> = Vec::with_capacity(n);
+    let mut nets: Vec<f64> = Vec::with_capacity(vals.len());
     for v in &vals {
-        let net = rule_with_param(&rule, slot, round1(*v))
-            .map(|r| backtest::run_rule(&core.bars, &r, cfg)
+        let net = rule_with_profile_param(&rule, slot, *v)
+            .map(|r| backtest::run_rule(train, &r, cfg)
                 .map(|o| round2(o.metrics.net_profit)).unwrap_or(0.0))
             .unwrap_or(0.0);
         nets.push(net);
@@ -608,27 +731,14 @@ fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, slot: usize) -> Result
     let ib = nets.iter().cloned().enumerate()
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         .map(|x| x.0).unwrap_or(0);
-    let best_net = nets[ib].max(1.0);
-    let ok: Vec<f64> = vals.iter().zip(nets.iter())
-        .filter(|(_, nt)| **nt >= best_net * 0.8)
-        .map(|(v, _)| *v).collect();
-    let (stable_from, stable_to) = if ok.is_empty() {
-        (vals[0], vals[0])
-    } else {
-        (ok.iter().cloned().fold(f64::MAX, f64::min), ok.iter().cloned().fold(f64::MIN, f64::max))
-    };
-    let width = stable_to - stable_from;
-    let span = vals.last().copied().unwrap_or(1.0) - vals[0];
-    let shape = if span <= 0.0 { "puntual" }
-        else if width >= span * 0.5 { "meseta" }
-        else if width >= span * 0.2 { "unimodal" }
-        else { "puntual" };
+    let (shape, stable_from, stable_to) = profile_shape(&vals, &nets);
     Ok(json!({
         "paramIndex": slot,
         "param": format!("p{} · {}", slot + 1, etiqueta),
         "points": points,
         "stableFrom": stable_from, "stableTo": stable_to,
         "shape": shape, "bestParam": vals[ib],
+        "segmento": "entrenamiento (primer 50 %)",
     }))
 }
 
@@ -678,6 +788,11 @@ pub fn save_logic_rule(
     )
     .map_err(|e| e.to_string())?;
 
+    // H6/R4.6: la regla cambió; ningún veredicto anterior sigue vigente.
+    let _ = db.execute(
+        "delete from strategy_verdicts where strategy_id = ?1",
+        rusqlite::params![strategy_id],
+    );
     db.execute(
         "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, build_id,
            net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
@@ -753,9 +868,10 @@ fn template_id_of(t: Template) -> i64 {
 /// La serie de equity tiene un punto por operacion (mas el saldo inicial) y se
 /// re-muestrea; el corte walk-forward se define sobre las BARRAS, asi que se
 /// cuenta cuantas operaciones se abren antes del corte y se proyecta ese punto
-/// sobre la serie. Es el mismo corte que usa `ops::wfe_of` (60 % in-sample).
+/// sobre la serie. El corte es el fin del entrenamiento (50 %): a partir
+/// de ahí empieza lo que la búsqueda no vio (validación + holdout).
 pub fn oos_frac_of(bars: &[Bar], trades: &[Trade]) -> f64 {
-    let cut = (bars.len() * 6 / 10).max(60);
+    let cut = segment_bounds(bars.len()).0;
     let cut_time = bars.get(cut).map(|b| b.time).unwrap_or(i64::MAX);
     if trades.is_empty() {
         return 1.0 - crate::engine::verdicts::IS_SPLIT;
@@ -796,8 +912,10 @@ pub fn retest_periods_rule(
     cfg: &EngineCfg,
     k: usize,
 ) -> Result<Value, String> {
-    let cut = (bars.len() * 7 / 10).max(100);
-    let oos = &bars[cut..];
+    // Solo el tramo de validación (50–80 %): el holdout final no se usa
+    // para retestear ni elegir, y el entrenamiento ya lo vio la búsqueda.
+    let (cut, validation_end) = segment_bounds(bars.len());
+    let oos = &bars[cut..validation_end];
     if oos.len() < 60 {
         return Err("dataset demasiado corto para separar OOS".into());
     }
@@ -815,7 +933,8 @@ pub fn retest_periods_rule(
         let ini = i * ventana;
         let fin = if i == k - 1 { oos.len() } else { ini + ventana };
         let trozo = &oos[ini..fin];
-        let out = backtest::run_rule(trozo, rule, cfg).unwrap_or_default();
+        let out = backtest::run_rule_range(bars, rule, cfg, cut + ini, cut + fin)
+            .unwrap_or_default();
         let m = &out.metrics;
         let (verdict, nota) = if m.n_trades == 0 {
             ("fail", "la regla no se activa en este periodo".to_string())
@@ -1139,10 +1258,20 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
-    let base_out = core.run(&core.bars, cfg);
-    if base_out.trades.is_empty() {
-        return Err("la estrategia no tiene trades que perturbar en este dataset".into());
+    // Solo entrenamiento: Monte Carlo no debe leer validación ni holdout,
+    // o la selección acabaría ajustándose al examen.
+    let train = train_bars(&core.bars);
+    let base_out = core.run(train, cfg);
+    if base_out.trades.len() < 20 {
+        return Err(format!(
+            "sin evidencia suficiente: Monte Carlo requiere al menos 20 operaciones en entrenamiento y hay {}",
+            base_out.trades.len()
+        ));
     }
+    if base_out.trades.iter().any(|t| !t.profit.is_finite()) {
+        return Err("sin evidencia suficiente: hay operaciones con beneficio no finito".into());
+    }
+    let base_profitable = base_out.metrics.net_profit > 0.0 && base_out.metrics.profit_factor > 1.0;
     let mut results: Vec<Value> = Vec::new();
     for t in tests {
         let mut nets: Vec<f64> = Vec::with_capacity(trials);
@@ -1151,17 +1280,17 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
             for k in 0..trials {
                 let mut rr = Rng::new(9000 + k as u64);
                 let perturbada = perturb_rule(&core.effective_rule(cfg), &mut || rr.next());
-                let o = backtest::run_rule(&core.bars, &perturbada, cfg).unwrap_or_default();
+                let o = backtest::run_rule(train, &perturbada, cfg).unwrap_or_default();
                 nets.push(o.metrics.net_profit);
             }
-            results.push(mc_value(t, nets));
+            results.push(mc_value(t, nets, base_profitable));
         } else if t == "shuffle" || t == "drawdown" {
             for k in 0..trials {
                 let pert = mc_perturb(&base_out.trades, t, 1000 + k as u64)?;
                 let eq = super::metrics::equity_series(&pert, cfg.initial_balance, usize::MAX);
                 nets.push(max_dd_pct(&eq));
             }
-            results.push(mc_dd_value(t, nets, base_out.metrics.max_dd));
+            results.push(mc_dd_value(t, nets, base_out.metrics.max_dd, base_profitable));
         } else {
             for k in 0..trials {
                 let pert = mc_perturb(&base_out.trades, t, 1000 + k as u64)?;
@@ -1169,32 +1298,57 @@ pub fn mc_suite(core: &StrategyCore, cfg: &EngineCfg, tests: &[String], trials: 
                 let m = super::metrics::compute(&pert, &eq, cfg.initial_balance);
                 nets.push(m.net_profit);
             }
-            results.push(mc_value(t, nets));
+            results.push(mc_value(t, nets, base_profitable));
         }
     }
-    Ok(json!({ "results": results }))
+    Ok(json!({
+        "results": results,
+        "segmento": "entrenamiento (primer 50 %)",
+        "baseTrades": base_out.trades.len(),
+        "semillas": "deterministas por prueba (1000+k; parámetros 9000+k)",
+    }))
 }
 
-fn mc_value(test: &str, nets: Vec<f64>) -> Value {
+fn mc_hypothesis(test: &str) -> &'static str {
+    match test {
+        "shuffle" => "si las pérdidas se agrupan por azar, ¿el drawdown sigue siendo soportable?",
+        "skip" => "si se pierden operaciones al azar, ¿sigue ganando?",
+        "skip_certain" => "si falta un bloque seguido de operaciones, ¿sigue ganando?",
+        "duplicate" => "si algunas operaciones se repiten, ¿sigue ganando sin depender de unas pocas?",
+        "drawdown" => "remuestreando operaciones, ¿el drawdown probable sigue bajo control?",
+        "randomize_params" => "moviendo los parámetros ±10 %, ¿sigue ganando?",
+        _ => "prueba Monte Carlo",
+    }
+}
+
+fn mc_value(test: &str, nets: Vec<f64>, base_profitable: bool) -> Value {
     let mut s = nets.clone();
     s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let finite = nets.iter().all(|n| n.is_finite());
     let pass_rate = nets.iter().filter(|n| **n > 0.0).count() as f64 / nets.len().max(1) as f64;
     json!({
-        "test": test, "passed": pass_rate >= 0.75,
+        "test": test, "passed": base_profitable && finite && pass_rate >= 0.75,
+        "hipotesis": mc_hypothesis(test),
         "passRate": round2(pass_rate * 100.0) / 100.0,
         "metric": "netProfit", "trials": nets.len(),
         "percentiles": { "p5": round2(pct(&s, 0.05)), "p50": round2(pct(&s, 0.5)), "p95": round2(pct(&s, 0.95)) },
     })
 }
 
-fn mc_dd_value(test: &str, dds: Vec<f64>, base_dd: f64) -> Value {
+fn mc_dd_value(test: &str, dds: Vec<f64>, base_dd: f64, base_profitable: bool) -> Value {
     let mut s = dds.clone();
     s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p95 = pct(&s, 0.95);
-    let ok = p95 <= base_dd * 1.3 + 5.0;
-    let pass_rate = dds.iter().filter(|d| **d <= base_dd * 1.3 + 5.0).count() as f64 / dds.len().max(1) as f64;
+    // Puerta doble: no empeorar mucho frente a lo observado y, en absoluto,
+    // un drawdown probable por encima del 30 % no aprueba aunque el
+    // observado ya fuese malo.
+    let limit = (base_dd * 1.3 + 2.0).min(30.0);
+    let finite = dds.iter().all(|d| d.is_finite()) && base_dd.is_finite();
+    let ok = base_profitable && finite && p95 <= limit;
+    let pass_rate = dds.iter().filter(|d| **d <= limit).count() as f64 / dds.len().max(1) as f64;
     json!({
         "test": test, "passed": ok, "passRate": round2(pass_rate * 100.0) / 100.0,
+        "hipotesis": mc_hypothesis(test), "limiteDrawdown": round2(limit),
         "metric": "maxDrawdown", "trials": dds.len(),
         "percentiles": { "p5": round2(pct(&s, 0.05)), "p50": round2(pct(&s, 0.5)), "p95": round2(p95) },
     })
@@ -1202,25 +1356,32 @@ fn mc_dd_value(test: &str, dds: Vec<f64>, base_dd: f64) -> Value {
 
 // ── SPP: señales perturbadas re-ejecutadas en el motor ──────────────
 
-/// Seis variantes de robustez sobre las señales de la estrategia. Todas
-/// ejecutan el MISMO bucle de cartera (backtest::run_signals) — sin azar,
-/// salvo la de entradas aleatorias (sembrada).
+/// Variantes de robustez sobre las señales, SOLO en entrenamiento.
+/// La puerta SPP es perturbar parámetros (incluida la salida) muchas veces:
+/// si moverlos ±10 % destruye el resultado, la estrategia depende de un
+/// número exacto. Revertir entradas o usar la señal opuesta son controles
+/// negativos de diagnóstico: si la estrategia tiene ventaja real, deben
+/// cambiar mucho el resultado, así que NO son puerta de aprobación.
 pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     if !core.has_bars() {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
     let rule = core.effective_rule(cfg);
-    let base_sig = evaluate_rule(&rule, &core.bars)?;
-    let atr_vals = super::indicators::atr(&core.bars, 14);
+    let train = train_bars(&core.bars);
+    let base_sig = evaluate_rule(&rule, train)?;
+    let atr_vals = super::indicators::atr(train, 14);
     let mut cfg_exit = cfg.clone();
     cfg_exit.sl_atr_mult = rule.exit.sl_atr_mult;
     cfg_exit.tp_atr_mult = rule.exit.tp_atr_mult;
     cfg_exit.trailing_atr_mult = rule.exit.trailing_atr_mult;
     let cfg = &cfg_exit;
-    let base_out = backtest::run_signals(&core.bars, &base_sig, &atr_vals, cfg);
+    let base_out = backtest::run_signals(train, &base_sig, &atr_vals, cfg);
     let net0 = base_out.metrics.net_profit;
-    if base_out.metrics.n_trades < 20 || net0 <= 0.0 {
-        return Err("SPP requiere al menos 20 operaciones y beneficio neto positivo.".into());
+    if base_out.metrics.n_trades < 20 || net0 <= 0.0 || !net0.is_finite() {
+        return Err(format!(
+            "sin evidencia suficiente: SPP requiere al menos 20 operaciones y beneficio neto positivo en entrenamiento (hay {} operaciones)",
+            base_out.metrics.n_trades
+        ));
     }
 
     // variantes de señales; None = se calcula por otra vía (post-proceso o re-eval)
@@ -1253,10 +1414,27 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     for (key, label, sigs) in &variants {
         let net = match (*key, sigs) {
             ("param_permute", _) => {
-                let mut rr = Rng::new(82731);
-                let perturbada = perturb_rule(&rule, &mut || rr.next());
-                let sigs2 = evaluate_rule(&perturbada, &core.bars).unwrap_or_default();
-                backtest::run_signals(&core.bars, &sigs2, &atr_vals, cfg).metrics.net_profit
+                // 20 perturbaciones deterministas; manda la mediana del
+                // impacto, no una sola semilla con suerte. La salida
+                // perturbada se aplica en la configuración de ejecución.
+                let mut impacts: Vec<f64> = Vec::new();
+                for k in 0..20u64 {
+                    let mut rr = Rng::new(82731 + k);
+                    let perturbada = perturb_rule(&rule, &mut || rr.next());
+                    let mut cfg_p = cfg.clone();
+                    cfg_p.sl_atr_mult = perturbada.exit.sl_atr_mult;
+                    cfg_p.tp_atr_mult = perturbada.exit.tp_atr_mult;
+                    cfg_p.trailing_atr_mult = perturbada.exit.trailing_atr_mult;
+                    let sigs2 = evaluate_rule(&perturbada, train).unwrap_or_default();
+                    let net = backtest::run_signals(train, &sigs2, &atr_vals, &cfg_p).metrics.net_profit;
+                    impacts.push(if net.is_finite() {
+                        (100.0 * (net - net0).abs() / net0.abs().max(1.0)).min(999.0)
+                    } else { 999.0 });
+                }
+                impacts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let mediana = impacts[impacts.len() / 2];
+                results.push(spp_result(key, label, mediana));
+                continue;
             }
             ("random_entry", _) => {
                 let mut worst_impact: f64 = 0.0;
@@ -1266,7 +1444,7 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
                         Signal::None if rr.next() < 0.04 => enter,
                         s => *s,
                     }).collect();
-                    let perturbed = backtest::run_signals(&core.bars, &sigs3, &atr_vals, cfg).metrics.net_profit;
+                    let perturbed = backtest::run_signals(train, &sigs3, &atr_vals, cfg).metrics.net_profit;
                     worst_impact = worst_impact.max(
                         100.0 * (perturbed - net0).abs() / net0.abs().max(1.0),
                     );
@@ -1275,7 +1453,7 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
                 continue;
             }
             (_, Some(sigs_custom)) => {
-                backtest::run_signals(&core.bars, sigs_custom, &atr_vals, cfg).metrics.net_profit
+                backtest::run_signals(train, sigs_custom, &atr_vals, cfg).metrics.net_profit
             }
             (_, None) => net0,
         };
@@ -1283,23 +1461,37 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
         results.push(spp_result(key, label, impact));
     }
     let overall = spp_overall(&results);
-    Ok(json!({ "results": results, "overall": overall }))
+    Ok(json!({
+        "results": results, "overall": overall,
+        "segmento": "entrenamiento (primer 50 %)",
+        "nota": "la puerta es perturbar parámetros; revertir/opuesta/aleatorias son controles de diagnóstico, no aprobación",
+    }))
 }
 
 fn spp_overall(results: &[Value]) -> &'static str {
-    if results.is_empty() || results.iter().any(|result| result["verdict"] == "fail") {
+    // Solo la perturbación de parámetros es puerta. Los controles negativos
+    // (revertir, opuesta, aleatorias) se enseñan como diagnóstico: exigir
+    // que cambiaran poco aprobaría estrategias sin ventaja alguna.
+    let gates: Vec<&Value> = results.iter()
+        .filter(|r| r["key"] == "param_permute").collect();
+    if gates.len() != 1 {
         "fail"
-    } else if results.iter().all(|result| result["verdict"] == "pass") {
-        "pass"
     } else {
-        "warn"
+        match gates[0]["verdict"].as_str() {
+            Some("pass") => "pass",
+            Some("warn") => "warn",
+            _ => "fail",
+        }
     }
 }
 
 fn spp_result(key: &str, label: &str, impact: f64) -> Value {
     let impact = impact.min(999.0);
     let verdict = if impact < 10.0 { "pass" } else if impact < 25.0 { "warn" } else { "fail" };
-    json!({ "key": key, "label": label, "impactPct": round1(impact), "verdict": verdict })
+    json!({
+        "key": key, "label": label, "impactPct": round1(impact), "verdict": verdict,
+        "gate": key == "param_permute",
+    })
 }
 
 
@@ -1335,7 +1527,9 @@ pub fn retest_on_market_rule(
     let m = &out.metrics;
     let (verdict, nota) = if m.n_trades == 0 {
         ("fail", "la regla no se activa en este mercado".to_string())
-    } else if m.profit_factor >= 1.15 && m.net_profit > 0.0 {
+    } else if m.n_trades < 20 {
+        ("warn", format!("sin evidencia suficiente: {} de 20 operaciones", m.n_trades))
+    } else if m.profit_factor >= 1.15 && m.net_profit > 0.0 && m.max_dd <= 30.0 {
         ("pass", String::new())
     } else if m.profit_factor >= 0.95 {
         ("warn", "apenas positivo".to_string())
@@ -1386,7 +1580,8 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
         return Err(format!("Estrategia {} sin dataset cargable", core.name));
     }
     let rule = core.effective_rule(cfg);
-    let base = backtest::run_rule(&core.bars, &rule, cfg).unwrap_or_default();
+    let train = train_bars(&core.bars);
+    let base = backtest::run_rule(train, &rule, cfg).unwrap_or_default();
     let mk = |name: &str, out: &BacktestOutput| -> Value {
         json!({
             "name": name,
@@ -1398,7 +1593,7 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
         let mut r = rule.clone();
         r.exit.sl_atr_mult = sl;
         r.exit.tp_atr_mult = tp;
-        backtest::run_rule(&core.bars, &r, cfg).unwrap_or_default()
+        backtest::run_rule(train, &r, cfg).unwrap_or_default()
     };
     let run1 = con_salida(1.5, rule.exit.tp_atr_mult);
     let run2 = con_salida(rule.exit.sl_atr_mult, 5.0);
@@ -1406,7 +1601,7 @@ pub fn improver(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     let slots = rule_param_slots(&rule);
     let run4 = slots.first()
         .and_then(|(_, _, v, _)| rule_with_param(&rule, 0, v * 1.3))
-        .map(|r| backtest::run_rule(&core.bars, &r, cfg).unwrap_or_default())
+        .map(|r| backtest::run_rule(train, &r, cfg).unwrap_or_default())
         .unwrap_or_else(|| base.clone());
     let variants = vec![
         mk("Stop más ajustado (SL ×1.5 ATR)", &run1),
@@ -1463,7 +1658,7 @@ mod tests {
 
     #[test]
     fn monte_carlo_shuffle_mide_drawdown_y_expone_el_numero_de_iteraciones() {
-        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie_con_ciclos(1200));
+        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [3.0, 8.0, 0.0], Direction::Long, serie_con_ciclos(6000));
         let result = mc_suite(&core, &EngineCfg::default(), &["shuffle".into()], 100).unwrap();
         let shuffle = &result["results"][0];
 
@@ -1500,7 +1695,7 @@ mod tests {
                 max_dd_pct(&equity)
             })
             .collect();
-        let result = mc_dd_value("shuffle", dds, base_dd);
+        let result = mc_dd_value("shuffle", dds, base_dd, true);
 
         assert_eq!(result["metric"], "maxDrawdown");
         assert!(result["percentiles"]["p95"].as_f64().unwrap() > base_dd);
@@ -1509,7 +1704,7 @@ mod tests {
 
     #[test]
     fn monte_carlo_rechaza_pruebas_sin_simulacion_real() {
-        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [20.0, 50.0, 0.0], Direction::Long, serie_con_ciclos(1200));
+        let core = StrategyCore::from_template(1, "MC test".into(), Template::MaCross, [3.0, 8.0, 0.0], Direction::Long, serie_con_ciclos(6000));
         let result = mc_suite(&core, &EngineCfg::default(), &["use_variants".into()], 100);
 
         assert!(result.unwrap_err().contains("no está implementada"));
@@ -1518,10 +1713,9 @@ mod tests {
     #[test]
     fn spp_no_califica_avisos_ni_resultados_vacios_como_pass() {
         assert_eq!(spp_overall(&[]), "fail");
-        assert_eq!(spp_overall(&[json!({"verdict": "warn"})]), "warn");
-        assert_eq!(spp_overall(&[json!({"verdict": "pass"}), json!({"verdict": "warn"})]), "warn");
-        assert_eq!(spp_overall(&[json!({"verdict": "pass"}), json!({"verdict": "fail"})]), "fail");
-        assert_eq!(spp_overall(&[json!({"verdict": "pass"})]), "pass");
+        assert_eq!(spp_overall(&[json!({"key":"param_permute","verdict": "warn"})]), "warn");
+        assert_eq!(spp_overall(&[json!({"key":"param_permute","verdict": "fail"})]), "fail");
+        assert_eq!(spp_overall(&[json!({"key":"param_permute","verdict": "pass"})]), "pass");
     }
 
     #[test]
@@ -1529,8 +1723,9 @@ mod tests {
         let core = StrategyCore::from_template(1, "perfil".into(), Template::RsiReversion, [14.0, 30.0, 70.0], Direction::Long, serie_con_ciclos(1200));
         let result = opt_profile_all(&core, &EngineCfg::default()).unwrap();
         let profiles = result["profiles"].as_array().unwrap();
-        assert_eq!(profiles.len(), 3);
-        assert_eq!(profiles.iter().map(|p| p["paramIndex"].as_u64().unwrap()).collect::<Vec<_>>(), vec![0, 1, 2]);
+        // 3 parámetros de la condición + stop loss + take profit
+        assert_eq!(profiles.len(), 5);
+        assert_eq!(profiles.iter().map(|p| p["paramIndex"].as_u64().unwrap()).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
     }
 
 
@@ -1763,11 +1958,11 @@ mod tests {
 
     /// El corte out-of-sample se calcula sobre las barras, no sobre las operaciones.
     #[test]
-    fn el_corte_oos_usa_el_60_por_ciento_de_las_barras() {
+    fn el_corte_oos_usa_la_mitad_de_entrenamiento() {
         let bars = serie_con_ciclos(600);
         let trades: Vec<Trade> = Vec::new();
         // sin operaciones cae al 40 % por defecto
-        assert!((oos_frac_of(&bars, &trades) - 0.4).abs() < 1e-9);
+        assert!((oos_frac_of(&bars, &trades) - 0.5).abs() < 1e-9);
     }
 
 
@@ -1957,6 +2152,73 @@ mod tests {
     fn max_dd_pct_caso_conocido() {
         // 100 → 120 (peak) → 90: dd = 30/120 = 25%
         assert!((max_dd_pct(&[100.0, 120.0, 90.0]) - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn h6_bootstrap_sin_operaciones_no_es_supervivencia_perfecta() {
+        let r = bootstrap_mc(&[], 60, 20240);
+        assert_eq!(r["ruinProb"], 1.0, "sin evidencia no puede salir perfecto");
+    }
+
+    #[test]
+    fn h6_spp_los_controles_negativos_no_son_la_puerta() {
+        // Revertir entradas es un control: si la estrategia tiene ventaja,
+        // debe cambiar mucho. La puerta SPP es perturbar parámetros.
+        let results = vec![
+            json!({"key":"entry_reversal","verdict":"fail"}),
+            json!({"key":"opposite","verdict":"fail"}),
+            json!({"key":"random_entry","verdict":"fail"}),
+            json!({"key":"param_permute","verdict":"pass"}),
+        ];
+        assert_eq!(spp_overall(&results), "pass");
+    }
+
+    #[test]
+    fn h6_segmentos_sin_solape_y_holdout_fuera() {
+        assert_eq!(segment_bounds(1000), (500, 800));
+        assert_eq!(segment_bounds(999), (499, 799));
+    }
+
+    #[test]
+    fn h6_perfil_no_aprueba_pico_en_borde_ni_puntos_desconectados() {
+        let vals: Vec<f64> = (0..12).map(|i| i as f64).collect();
+        // Mejor en el borde: no sabemos si fuera hay meseta.
+        let borde: Vec<f64> = (0..12).map(|i| i as f64 * 10.0).collect();
+        assert_ne!(profile_shape(&vals, &borde).0, "meseta");
+        // Dos zonas buenas separadas por una mala no forman una meseta ancha.
+        let mut desconectado = vec![0.0; 12];
+        desconectado[1] = 90.0; desconectado[2] = 100.0;
+        desconectado[9] = 95.0; desconectado[10] = 92.0;
+        assert_eq!(profile_shape(&vals, &desconectado).0, "puntual");
+        // Meseta contigua real.
+        let meseta = vec![0.0, 20.0, 85.0, 90.0, 100.0, 95.0, 88.0, 84.0, 82.0, 30.0, 10.0, 0.0];
+        assert_eq!(profile_shape(&vals, &meseta).0, "meseta");
+        // Sin beneficio positivo no hay meseta que valga.
+        let perdedor = vec![-10.0; 12];
+        assert_eq!(profile_shape(&vals, &perdedor).0, "puntual");
+    }
+
+    #[test]
+    fn h6_perturbar_regla_de_patrones_cambia_la_salida() {
+        use crate::engine::rule::{Condition, Pattern};
+        let rule = Rule::new(Direction::Long, vec![Condition::Pattern { pattern: Pattern::Hammer }]).unwrap();
+        let mut rr = Rng::new(7);
+        let perturbada = perturb_rule(&rule, &mut || rr.next());
+        assert!(perturbada.exit.sl_atr_mult != rule.exit.sl_atr_mult || perturbada.exit.tp_atr_mult != rule.exit.tp_atr_mult, "sin parámetros de entrada, SPP no puede ser tautológico");
+    }
+
+    #[test]
+    fn h6_wfe_no_aprueba_si_no_hay_beneficio() {
+        let barras = serie_con_ciclos(1200);
+        let rule = Rule::from_template(Template::MaCross, [20.0, 50.0, 0.0], Direction::Long);
+        let wf = walk_forward(&barras, &rule, &EngineCfg::default());
+        assert_eq!(wf["trainBars"], 600);
+        assert_eq!(wf["validationBars"], 360);
+        assert_eq!(wf["holdoutBars"], 240);
+        if wf["train"]["netProfit"].as_f64().unwrap() <= 0.0
+            || wf["validation"]["netProfit"].as_f64().unwrap() <= 0.0 {
+            assert_eq!(wf["wfe"], 0.0);
+        }
     }
 
     #[test]

@@ -52,12 +52,12 @@ la evidencia.
 | R3.7 | Edición individual con recálculo e invalidación | Test de persistencia y caché/veredicto | Editar y reabrir estrategia | Parcial: editor de condiciones con recálculo e invalidación de robustez; sin copia de prueba |
 | R3.8 | Búsqueda reproducible con semilla, progreso y descarte | Tests deterministas, presupuesto y filtros | Pausa/cancelación/resumen Tauri | Parcial: búsqueda determinista sobre catálogo completo, mínimo de operaciones y preferencia por menos condiciones; semilla/diagnóstico en UI pendientes |
 | R3.9 | Rendimiento y límites para dataset objetivo | Benchmark reproducible y umbral publicado | Windows, 43k barras y ticks | Pendiente |
-| R4.1 | IS/OOS/holdout aislados de selección | Tests anti-leakage | Revisar segmentos en informes | Pendiente |
-| R4.2 | WFE, MC, SPP y perfil con evidencia reproducible | Tests de fórmula/semilla/errores | Revisión Tauri con trades reales | Parcial: suite Rust existente; calibración pendiente |
-| R4.3 | Monte Carlo no tautológico | Casos conocidos que deben fallar/pasar | Revisar resultados/percentiles | Parcial: tests existentes; auditoría de suite pendiente |
-| R4.4 | Gates individuales y explicables | Contratos pass/warn/fail/pending | Revisar ficha y resumen | Parcial |
-| R4.5 | Recomendación robusta sin bloquear exportación por gates | Test exportable vs ranking/etiqueta | Flujo de Banco a exportación | Pendiente |
-| R4.6 | Invalidar resultados al cambiar estrategia/dataset/motor/fórmula | Tests de hash y caché | Cambiar config y verificar UI | Parcial: parte de invalidación ya existe |
+| R4.1 | IS/OOS/holdout aislados de selección | Tests anti-leakage | Revisar segmentos en informes | Parcial H6: 50/30/20, búsqueda sin holdout (test), ficha identifica segmentos; calibración pendiente |
+| R4.2 | WFE, MC, SPP y perfil con evidencia reproducible | Tests de fórmula/semilla/errores | Revisión Tauri con trades reales | Parcial H6: semillas fijas, muestra mínima y sin evidencia = pendiente; calibración con ticks pendiente |
+| R4.3 | Monte Carlo no tautológico | Casos conocidos que deben fallar/pasar | Revisar resultados/percentiles | Parcial H6: hipótesis por prueba, perturba salida, ruido no aprueba y ventaja sintética sí; calibración pendiente |
+| R4.4 | Gates individuales y explicables | Contratos pass/warn/fail/pending | Revisar ficha y resumen | Parcial H6: cinco puertas con cifras en español llano y aviso de comparaciones; revisión Windows pendiente |
+| R4.5 | Recomendación robusta sin bloquear exportación por gates | Test exportable vs ranking/etiqueta | Flujo de Banco a exportación | Parcial H6: ranking por score solo calificados y exportación sin puerta de robustez; flujo Windows pendiente |
+| R4.6 | Invalidar resultados al cambiar estrategia/dataset/motor/fórmula | Tests de hash y caché | Cambiar config y verificar UI | Parcial H6: huella regla/datos/config/versión y borrado al editar regla; verificación UI Windows pendiente |
 | R5.1 | Export MQL5 para cada regla soportada | Test de traducción por nodo | Compilar cada fixture en MetaEditor | Parcial: export actual existe; cobertura del alcance pendiente |
 | R5.2 | Lotaje, riesgo, límites, SL/TP/trailing y órdenes | Comparación de decisiones motor/EA | MT5 Tester en ambos modos | Pendiente |
 | R5.3 | Retirar MT4 del alcance, UI, documentación y código (D4, 2026-12-23) | Regresión Rust (`exportar_produce_solo_mql5`, `mql4`/`mt4` rechazados) y e2e F08-E2 (sin opción MT4, guardado solo `.mq5`) | Verificar navegación/guía | Hecho |

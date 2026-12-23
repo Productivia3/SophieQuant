@@ -440,7 +440,7 @@ export const api = {
     for (let i = 20; i < 170; i += 14 + Math.floor(r() * 12)) {
       trades.push({ idx: i, dir: dirEstrategia, entry: candles[i].c, exit: candles[Math.min(i + 8, 179)].c })
     }
-    // mismo corte out-of-sample que el motor real (60 % in-sample)
+    // mismo corte que el motor real (50 % entrenamiento)
     // overlays de ejemplo: medias sobre los cierres
     const closes = candles.map(c => c.c)
     const media = (period: number) => closes.map((_, i) => {
@@ -454,8 +454,8 @@ export const api = {
         { key: 'ema20', label: 'EMA 20', points: media(20) },
         { key: 'ema50', label: 'EMA 50', points: media(50) },
       ],
-      oosFrom: 0.4,
-      oosLabel: 'Fuera de muestra (ultimo 40 %)',
+      oosFrom: 0.5,
+      oosLabel: 'Fuera de entrenamiento (último 50 %: validación + holdout)',
     }
   },
 
@@ -969,7 +969,7 @@ export const api = {
       params: { p: params },
       metrics: strategy.lastRun?.metrics ?? null,
       equity: strategy.lastRun?.equity ?? [],
-      oosFrac: 0.4,
+      oosFrac: 0.5,
       nTrades: strategy.lastRun?.metrics?.nTrades ?? 0,
       preview: true,
     }
@@ -999,7 +999,7 @@ export const api = {
       params: { p: [] },
       metrics: strategy.lastRun?.metrics ?? null,
       equity: strategy.lastRun?.equity ?? [],
-      oosFrac: 0.4,
+      oosFrac: 0.5,
       nTrades: strategy.lastRun?.metrics?.nTrades ?? 0,
       preview: true,
     }
@@ -1280,6 +1280,7 @@ export const api = {
         monteCarlo: { estado: 'pending' as const, detalle: 'requiere la aplicación de escritorio', valor: null },
         spp: { estado: 'pending' as const, detalle: 'requiere la aplicación de escritorio', valor: null },
         perfil: { estado: 'pending' as const, detalle: 'requiere la aplicación de escritorio', valor: null },
+        holdout: { estado: 'pending' as const, detalle: 'requiere la aplicación de escritorio', valor: null },
       },
       overall: 'pending' as const,
       calculadoEn: null,
@@ -1309,6 +1310,7 @@ export const api = {
             monteCarlo: { estado: 'pending', detalle: 'requiere la aplicación de escritorio', valor: null },
             spp: { estado: 'pending', detalle: 'requiere la aplicación de escritorio', valor: null },
             perfil: { estado: 'pending', detalle: 'requiere la aplicación de escritorio', valor: null },
+            holdout: { estado: 'pending', detalle: 'requiere la aplicación de escritorio', valor: null },
           },
           overall: 'pending',
           calculadoEn: null,
@@ -1506,7 +1508,7 @@ function isOptimizerResult(value: unknown): value is OptimizerResult {
 }
 export interface SppResult {
   strategyId: number
-  results: Array<{ key: string; label: string; impactPct: number; verdict: 'pass' | 'warn' | 'fail' }>
+  results: Array<{ key: string; label: string; impactPct: number; verdict: 'pass' | 'warn' | 'fail'; gate?: boolean }>
   overall: 'pass' | 'warn' | 'fail'
 }
 export interface CorrelationMatrix {
@@ -1650,9 +1652,11 @@ export interface StrategyVerdicts {
     monteCarlo: VerdictCheck
     spp: VerdictCheck
     perfil: VerdictCheck
+    holdout: VerdictCheck
   }
   overall: VerdictEstado
   calculadoEn: number | null
+  avisoComparaciones?: string | null
 }
 
 export const VERDICT_LABELS: Record<keyof StrategyVerdicts['checks'], string> = {
@@ -1660,6 +1664,7 @@ export const VERDICT_LABELS: Record<keyof StrategyVerdicts['checks'], string> = 
   monteCarlo: 'Monte Carlo',
   spp: 'Permutaciones (SPP)',
   perfil: 'Perfil de optimización',
+  holdout: 'Holdout final (no usado para buscar)',
 }
 
 export type WeightingModel = 'equal_weight' | 'equal_vol' | 'risk_parity' | 'custom'

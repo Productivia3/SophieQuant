@@ -61,7 +61,7 @@ type BankSort = { key: BankSortKey; direction: 'asc' | 'desc' }
 
 function TableSkeleton({ rows = 8, height = 34 }: { rows?: number; height?: number }) {
   return (
-    <div className="space-y-2 p-4" aria-label="Cargando">
+    <div className="space-y-2 p-4" aria-hidden="true">
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="animate-pulse rounded-md bg-surface" style={{ height, opacity: 1 - i * 0.1 }} />
       ))}
@@ -339,8 +339,10 @@ export function S02BuildConfig() {
                     Solo se guardan las que pasan todos los criterios
                   </p>
                   <p className="mb-1 text-xs text-muted">
-                    OOS ≥ 30 operaciones, WFE ≥ 50 %, Monte Carlo 6/6, todas las pruebas SPP en PASS
-                    y meseta en cada parámetro activo. Si ninguna cumple, no se guarda ninguna.
+                    Validación OOS ≥ 30 operaciones y rentable con drawdown ≤ 30 %, WFE ≥ 50 %,
+                    Monte Carlo 6/6, SPP de parámetros aprobado y perfil sin picos puntuales.
+                    La búsqueda solo lee el entrenamiento (50 %); el holdout final (20 %) no se usa para buscar.
+                    Si ninguna cumple, no se guarda ninguna.
                     El score solo ordena las calificadas.
                   </p>
                   <ul className="space-y-0.5">
@@ -844,7 +846,7 @@ export function S05Strategy() {
           <div className="rounded-md border border-border bg-surface p-3">
             <h2 className="mb-2 text-base font-semibold">Curva de equity (backtest principal)</h2>
             <EquityChart series={s.lastRun?.equity ?? null} label="Equity del backtest" height={240}
-              oosFrom={s.lastRun?.oosFrac ?? 0.4} oosLabel="Fuera de muestra" />
+              oosFrom={s.lastRun?.oosFrac ?? 0.5} oosLabel="Fuera de entrenamiento" />
           </div>
 
           <VerdictCard strategyIds={[s.id]} title="Veredictos de robustez de esta estrategia" />

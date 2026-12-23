@@ -6,7 +6,7 @@ interface Props {
   label?: string
   className?: string
   /**
-   * Fracción out-of-sample: 0.4 = el 40 % final de la serie es fuera de muestra.
+   * Fracción out-of-sample: 0.5 = la mitad final es fuera de entrenamiento (validación + holdout).
    * Es el mismo corte que usa la comprobación walk-forward del motor.
    */
   oosFrom?: number | null
@@ -61,7 +61,7 @@ export function EquityChart({ series, height = 220, label, className, oosFrom, o
       {oosX != null && (
         <div className="mt-1 flex items-center gap-2 text-xs text-muted">
           <span aria-hidden className="inline-block h-2 w-4 rounded-sm bg-surface-raised ring-1 ring-border" />
-          {oosLabel ?? 'Fuera de muestra'} — a partir de aquí los parámetros ya no se eligieron con estos datos.
+          {oosLabel ?? 'Fuera de entrenamiento'} — a partir de aquí los parámetros no se eligieron con estos datos.
         </div>
       )}
     </div>

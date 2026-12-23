@@ -121,10 +121,71 @@ fn migrate_data_files(conn: &Connection) -> rusqlite::Result<()> {
     result
 }
 
+/// Migra `strategy_verdicts` para admitir la puerta holdout y la huella de
+/// evidencia (H6/R4.6). Las filas antiguas no tienen huella: quedan como
+/// histórico y nunca se presentan como veredicto vigente.
+fn migrate_strategy_verdicts(conn: &Connection) -> rusqlite::Result<()> {
+    let sql: Option<String> = conn
+        .query_row(
+            "select sql from sqlite_master where type = 'table' and name = 'strategy_verdicts'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(sql) = sql else { return Ok(()) };
+    if sql.contains("'holdout'") && sql.contains("fingerprint") {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare("pragma table_info(strategy_verdicts)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(stmt);
+    let expr = |name: &str, default: &str| {
+        if columns.iter().any(|c| c == name) { name.to_string() } else { default.to_string() }
+    };
+    let copy = [
+        expr("id", "null"), expr("strategy_id", "0"), expr("check_key", "'walkForward'"),
+        expr("estado", "'pending'"), expr("detalle", "''"), expr("valor", "null"),
+        expr("method_version", "0"), expr("fingerprint", "null"),
+        expr("calculado_en", "unixepoch()"),
+    ].join(", ");
+    conn.execute_batch("pragma foreign_keys = off;")?;
+    let result = conn.execute_batch(&format!(
+        "begin immediate;
+         drop table if exists strategy_verdicts_new;
+         create table strategy_verdicts_new (
+           id integer primary key autoincrement,
+           strategy_id integer not null references strategies(id) on delete cascade,
+           check_key text not null check (check_key in ('walkForward','monteCarlo','spp','perfil','holdout')),
+           estado text not null check (estado in ('pass','warn','fail','pending')),
+           detalle text not null default '',
+           valor real,
+           method_version integer not null default 0,
+           fingerprint text,
+           calculado_en integer not null default (unixepoch())
+         );
+         insert into strategy_verdicts_new
+           (id, strategy_id, check_key, estado, detalle, valor, method_version, fingerprint, calculado_en)
+         select {copy} from strategy_verdicts;
+         drop table strategy_verdicts;
+         alter table strategy_verdicts_new rename to strategy_verdicts;
+         create index if not exists idx_verdicts_strategy
+           on strategy_verdicts(strategy_id, check_key, id desc);
+         commit;"
+    ));
+    if result.is_err() {
+        let _ = conn.execute_batch("rollback;");
+    }
+    conn.execute_batch("pragma foreign_keys = on;")?;
+    result
+}
+
 /// Aplica el schema y migra bases de datos existentes de forma idempotente.
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     migrate_data_files(conn)?;
+    migrate_strategy_verdicts(conn)?;
     for (table, column, definition) in [
         ("symbols", "contract_size", "real not null default 100000"),
         ("symbols", "swap_long", "real not null default 0"),
@@ -143,6 +204,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("strategies", "robust_detail", "jsonb"),
         ("builds", "result_summary", "text"),
         ("strategy_verdicts", "method_version", "integer not null default 0"),
+        ("strategy_verdicts", "fingerprint", "text"),
     ] {
         ensure_column(conn, table, column, definition)?;
     }

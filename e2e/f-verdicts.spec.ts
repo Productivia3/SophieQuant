@@ -43,11 +43,13 @@ test.describe('Veredictos de robustez', () => {
       ;(window as unknown as { __llamadasVeredictos: typeof llamadas }).__llamadasVeredictos = llamadas
       const guardado = {
         strategyId: 7, nombre: 'Guardada', overall: 'fail', calculadoEn: 1_700_000_000,
+        avisoComparaciones: 'Se probaron 4000 estrategias para encontrar esta. Cuantas más se prueban, más fácil es que alguna parezca buena solo por suerte.',
         checks: {
           walkForward: { estado: 'pass', detalle: 'WFE 100 % · 94 trades OOS', valor: 100 },
           monteCarlo: { estado: 'pass', detalle: '6/6 pruebas superadas', valor: 6 },
           spp: { estado: 'fail', detalle: 'impacto máximo 171,8 %', valor: 171.8 },
           perfil: { estado: 'pass', detalle: '2/2 parámetros en meseta', valor: 2 },
+          holdout: { estado: 'pending', detalle: 'sin evidencia suficiente en holdout final: 3 de 20 operaciones', valor: null },
         },
       }
       Object.defineProperty(window, '__TAURI__', {
@@ -58,7 +60,7 @@ test.describe('Veredictos de robustez', () => {
               if (command === 'get_strategy') return {
                 id: 7, name: 'Guardada', symbol: 'USDJPY', timeframe: 'h1', robustScore: 40,
                 netProfit: 384, profitFactor: 1.8, winRate: 0.55, maxDD: 12, nTrades: 200, sharpe: 1.1,
-                equity: [100, 130], oosFrac: 0.4,
+                equity: [100, 130], oosFrac: 0.5,
               }
               if (command === 'list_custom_analyses') return { rows: [] }
               if (command === 'get_strategy_verdicts') { llamadas.listar += 1; return { rows: [guardado] } }
@@ -78,6 +80,12 @@ test.describe('Veredictos de robustez', () => {
 
     // El veredicto guardado se ve al abrir, sin estado vacío y sin calcular.
     await expect(page.getByText('impacto máximo 171,8 %')).toBeVisible()
+    await expect(page.getByText(/holdout final \(no usado para buscar\)/i)).toBeVisible()
+    await expect(page.getByText(/sin evidencia suficiente en holdout/i)).toBeVisible()
+    await expect(page.getByText(/se probaron 4000 estrategias/i)).toBeVisible()
+    await expect(page.getByText(/nunca hay un verde sin motivo/i)).toBeVisible()
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
     await expect(page.getByText(/todavía no hay veredictos calculados/i)).toHaveCount(0)
     await expect(page.getByRole('button', { name: /^recalcular$/i })).toBeVisible()
     const llamadas = await page.evaluate(() =>
@@ -103,14 +111,14 @@ test.describe('Veredictos de robustez', () => {
 test.describe('Zona out-of-sample', () => {
   test('Z-H1 la curva de equity marca la zona fuera de muestra', async ({ page }) => {
     await page.goto('/#/strategy/3')
-    await expect(page.getByText(/fuera de muestra/i).first()).toBeVisible()
-    await expect(page.getByText(/los parámetros ya no se eligieron/i).first()).toBeVisible()
+    await expect(page.getByText(/fuera de entrenamiento/i).first()).toBeVisible()
+    await expect(page.getByText(/los parámetros no se eligieron/i).first()).toBeVisible()
   })
 
   test('Z-H2 el gráfico de velas también la marca', async ({ page }) => {
     await page.goto('/#/strategy/3/chart')
     await expect(page.locator('svg[role="img"]').first()).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByText(/zona sombreada es fuera de muestra/i)).toBeVisible()
+    await expect(page.getByText(/zona sombreada es fuera de entrenamiento/i)).toBeVisible()
   })
 
   test('Z-H3 la matriz no afirma una muestra suficiente con datos fake', async ({ page }) => {

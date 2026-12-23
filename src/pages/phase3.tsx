@@ -554,8 +554,9 @@ export function S14Robustness() {
             {rows.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
           </select>
           <p className="mt-3 text-xs text-muted">
-            SPP = pruebas de estrés de señales y parámetros. Cada perturbación compara el beneficio
-            con el original; se prueban 20 variantes de entradas aleatorias.
+            SPP se calcula solo en entrenamiento. La puerta es mover los parámetros ±10 % (20 intentos):
+            si el beneficio se desploma, la estrategia depende de un número exacto. Revertir señales o
+            usar la opuesta es diagnóstico: con ventaja real, eso debe cambiar mucho el resultado.
           </p>
           {!desktopAvailable && (
             <p className="mt-2 text-xs text-warning" role="status">
@@ -571,24 +572,24 @@ export function S14Robustness() {
           {error && <p className="text-sm text-danger" role="alert">No se pudo ejecutar SPP: {error}</p>}
           {!res ? (
             <EmptyState title="Sin SPP todavía"
-              hint="Corre las pruebas para saber si la estrategia es robusta: con señales rotas casi no debería cambiar el resultado." />
+              hint="Corre las pruebas para saber si mover un poco los parámetros destruye el resultado." />
           ) : (
             <>
               <div className="flex items-center gap-2">
                 <Badge tone={verdictTone(res.overall)} label={verdictLabel(res.overall)} />
                 <span className="text-sm text-muted">
                   {res.overall === 'pass'
-                    ? 'Todas las perturbaciones evaluadas quedaron bajo el umbral.'
+                    ? 'Mover los parámetros no destruye el resultado.'
                     : res.overall === 'warn'
                       ? 'Hay perturbaciones en zona de alerta; no se considera un PASS estricto.'
-                      : 'Hay perturbaciones que superan el umbral: señales frágiles.'}
+                      : 'Mover los parámetros cambia demasiado el resultado: depende de un número exacto.'}
                 </span>
               </div>
               <ul className="space-y-2">
                 {res.results.map(r => (
                   <li key={r.key} className="rounded-md border border-border bg-surface p-3">
                     <div className="mb-1 flex items-center justify-between gap-2">
-                      <span className="text-sm">{r.label}</span>
+                      <span className="text-sm">{r.label}{r.gate ? ' · puerta' : ' · diagnóstico'}</span>
                       <Badge tone={verdictTone(r.verdict)} label={verdictLabel(r.verdict)} />
                     </div>
                     <div className="flex items-center gap-2 text-xs text-muted">

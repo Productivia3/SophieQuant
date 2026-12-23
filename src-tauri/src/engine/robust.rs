@@ -80,6 +80,7 @@ pub fn metric_exists(key: &str) -> bool {
 
 /// Compara un valor con el operador del filtro.
 fn compare(value: f64, op: &str, limit: f64) -> bool {
+    if !value.is_finite() || !limit.is_finite() { return false; }
     match op {
         ">=" => value >= limit,
         "<=" => value <= limit,
@@ -92,6 +93,9 @@ fn compare(value: f64, op: &str, limit: f64) -> bool {
 
 /// ¿La estrategia cumple todos los filtros?
 pub fn passes(m: &Metrics, filters: &[MetricFilter], min_trades: u32) -> bool {
+    if !m.net_profit.is_finite() || !m.profit_factor.is_finite() || !m.max_dd.is_finite() {
+        return false;
+    }
     if m.n_trades < min_trades {
         return false;
     }
@@ -163,7 +167,7 @@ impl Default for Robustness {
 }
 
 fn clamp01(v: f64) -> f64 {
-    v.max(0.0).min(1.0)
+    if v.is_finite() { v.max(0.0).min(1.0) } else { 0.0 }
 }
 
 /// Score rápido: walk-forward + Monte Carlo. Coste: 2 backtests + un remuestreo.
@@ -178,12 +182,19 @@ pub fn quick(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, di
 
 pub fn quick_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
     let wfe = super::ops::wfe_of_rule(bars, rule, cfg);
-    let out = backtest::run_rule(bars, rule, cfg).unwrap_or_default();
-    let rets = metrics::equity_series(&out.trades, cfg.initial_balance, 500);
-    let rets = super::ops::returns_of(&rets);
-    let mc = super::ops::bootstrap_mc(&rets, 60, 20240);
-    let ruin = mc["ruinProb"].as_f64().unwrap_or(1.0);
-    let mc_survival = clamp01(1.0 - ruin) * 100.0;
+    // Monte Carlo solo sobre entrenamiento y con muestra mínima: sin
+    // operaciones no hay supervivencia que valga.
+    let train = super::ops::train_bars(bars);
+    let out = backtest::run_rule(train, rule, cfg).unwrap_or_default();
+    let mc_survival = if out.trades.len() < 20 {
+        0.0
+    } else {
+        let rets = metrics::equity_series(&out.trades, cfg.initial_balance, usize::MAX);
+        let rets = super::ops::returns_of(&rets);
+        let mc = super::ops::bootstrap_mc(&rets, 60, 20240);
+        let ruin = mc["ruinProb"].as_f64().unwrap_or(1.0);
+        clamp01(1.0 - ruin) * 100.0
+    };
     let wfe_score = wfe.max(0.0).min(100.0);
     let score = 0.5 * wfe_score + 0.5 * mc_survival;
     Robustness {
@@ -208,7 +219,7 @@ pub fn full_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
         .and_then(|v| spp_parameter_result(v))
         .map(|result| verdict_score(result["verdict"].as_str().unwrap_or("fail")))
         .unwrap_or(0.0);
-    let train_cut = (bars.len() * 6 / 10).max(60).min(bars.len());
+    let train_cut = super::ops::segment_bounds(bars.len()).0;
     let profile_core = super::ops::StrategyCore::from_rule(
         core.id, core.name.clone(), rule.clone(), bars[..train_cut].to_vec());
     let profile_result = super::ops::opt_profile_all(&profile_core, cfg);
@@ -226,11 +237,17 @@ pub fn full_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
     let spp_pass = spp_result.as_ref().map(spp_passes_strict).unwrap_or(false);
     let profile_pass = profile_result.as_ref().map(|v| {
         v["profiles"].as_array().map(|profiles| {
-            !profiles.is_empty() && profiles.iter().all(|profile| profile["shape"] == "meseta")
+            // Sin picos puntuales y mayoría en meseta: exigir meseta en
+            // todos los parámetros haría la puerta casi inalcanzable.
+            let mesetas = profiles.iter().filter(|p| p["shape"] == "meseta").count();
+            !profiles.is_empty()
+                && profiles.iter().all(|p| p["shape"] != "puntual")
+                && mesetas * 2 >= profiles.len()
         }).unwrap_or(false)
     }).unwrap_or(false);
-    let oos_trades = super::ops::wfe_oos_trade_count_rule(bars, rule, cfg);
-    r.fallos = qualification_failures(r.wfe, oos_trades, mc_pass, spp_pass, profile_pass);
+    let (train_end, validation_end) = super::ops::segment_bounds(bars.len());
+    let oos = super::ops::segment_metrics(bars, rule, cfg, train_end, validation_end);
+    r.fallos = qualification_failures(r.wfe, &oos, mc_pass, spp_pass, profile_pass);
     if !mc_pass {
         r.fallos.retain(|failure| failure != "al menos una prueba Monte Carlo fallida");
         r.fallos.extend(mc_result.as_ref().map(|v| failed_mc_tests(v)).unwrap_or_else(|e| {
@@ -251,7 +268,7 @@ pub fn full_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> Robustness {
                 .unwrap_or_else(|| "SPP: falta el resultado de perturbación de parámetros".into())));
     }
     if !profile_pass {
-        r.fallos.retain(|failure| failure != "algún parámetro no alcanza forma meseta");
+        r.fallos.retain(|failure| failure != "perfil con pico puntual o sin mayoría en meseta");
         r.fallos.extend(profile_result.as_ref().map(|v| failed_profiles(v)).unwrap_or_else(|e| {
             vec![format!("Perfil no evaluable: {e}")]
         }));
@@ -334,25 +351,40 @@ fn failed_profiles(result: &Value) -> Vec<String> {
         .collect()
 }
 
-fn strictly_qualified(wfe: f64, oos_trades: u32, mc_pass: bool, spp_pass: bool, profile_pass: bool) -> bool {
-    qualification_failures(wfe, oos_trades, mc_pass, spp_pass, profile_pass).is_empty()
+fn strictly_qualified(wfe: f64, oos: &Metrics, mc_pass: bool, spp_pass: bool, profile_pass: bool) -> bool {
+    qualification_failures(wfe, oos, mc_pass, spp_pass, profile_pass).is_empty()
 }
 
+/// Puertas de calificación: todas deben cumplirse. Sin evidencia suficiente
+/// no hay PASS, y un NaN nunca aprueba.
 fn qualification_failures(
     wfe: f64,
-    oos_trades: u32,
+    oos: &Metrics,
     mc_pass: bool,
     spp_pass: bool,
     profile_pass: bool,
 ) -> Vec<String> {
     let mut failures = Vec::new();
-    if wfe < super::verdicts::WFE_PASS {
+    if !wfe.is_finite() || wfe < super::verdicts::WFE_PASS {
         failures.push(format!("WFE inferior al {} %", super::verdicts::WFE_PASS));
     }
-    if oos_trades < super::verdicts::MIN_OOS_TRADES {
+    if oos.n_trades < super::verdicts::MIN_OOS_TRADES {
         failures.push(format!(
-            "menos de {} operaciones OOS",
-            super::verdicts::MIN_OOS_TRADES
+            "sin evidencia suficiente: {} de {} operaciones en validación OOS",
+            oos.n_trades, super::verdicts::MIN_OOS_TRADES
+        ));
+    }
+    if !oos.net_profit.is_finite() || !oos.profit_factor.is_finite()
+        || oos.net_profit <= 0.0 || oos.profit_factor <= 1.0 {
+        failures.push(format!(
+            "validación OOS no rentable (beneficio {:.2}, PF {:.2})",
+            oos.net_profit, oos.profit_factor
+        ));
+    }
+    if !oos.max_dd.is_finite() || oos.max_dd > super::verdicts::MAX_DD_PASS {
+        failures.push(format!(
+            "drawdown en validación OOS del {:.1} % (máximo {} %)",
+            oos.max_dd, super::verdicts::MAX_DD_PASS
         ));
     }
     if !mc_pass {
@@ -362,7 +394,7 @@ fn qualification_failures(
         failures.push("al menos una prueba SPP no aprobada".into());
     }
     if !profile_pass {
-        failures.push("algún parámetro no alcanza forma meseta".into());
+        failures.push("perfil con pico puntual o sin mayoría en meseta".into());
     }
     failures
 }
@@ -440,20 +472,28 @@ mod tests {
 
     #[test]
     fn calificacion_estricta_exige_todas_las_validaciones_y_muestra_oos() {
-        assert!(strictly_qualified(50.0, 30, true, true, true));
-        assert!(!strictly_qualified(49.99, 30, true, true, true));
-        assert!(!strictly_qualified(50.0, 29, true, true, true));
-        assert!(!strictly_qualified(50.0, 30, false, true, true));
-        assert!(!strictly_qualified(50.0, 30, true, false, true));
-        assert!(!strictly_qualified(50.0, 30, true, true, false));
+        let oos = Metrics { n_trades: 30, net_profit: 100.0, profit_factor: 1.4, max_dd: 10.0, ..Default::default() };
+        assert!(strictly_qualified(50.0, &oos, true, true, true));
+        assert!(!strictly_qualified(49.99, &oos, true, true, true));
+        assert!(!strictly_qualified(f64::NAN, &oos, true, true, true));
+        let pocas = Metrics { n_trades: 29, ..oos.clone() };
+        assert!(!strictly_qualified(50.0, &pocas, true, true, true));
+        let perdedora = Metrics { net_profit: -5.0, profit_factor: 0.9, ..oos.clone() };
+        assert!(!strictly_qualified(50.0, &perdedora, true, true, true));
+        let dd = Metrics { max_dd: 45.0, ..oos.clone() };
+        assert!(!strictly_qualified(50.0, &dd, true, true, true));
+        assert!(!strictly_qualified(50.0, &oos, false, true, true));
+        assert!(!strictly_qualified(50.0, &oos, true, false, true));
+        assert!(!strictly_qualified(50.0, &oos, true, true, false));
     }
 
     #[test]
     fn explica_cada_criterio_de_robustez_estricta_fallido() {
-        let failures = qualification_failures(20.0, 4, false, false, false);
-        assert_eq!(failures.len(), 5);
+        let oos = Metrics { n_trades: 4, net_profit: -10.0, profit_factor: 0.8, max_dd: 40.0, ..Default::default() };
+        let failures = qualification_failures(20.0, &oos, false, false, false);
+        assert_eq!(failures.len(), 7);
         assert!(failures.iter().any(|failure| failure.contains("WFE")));
-        assert!(failures.iter().any(|failure| failure.contains("operaciones OOS")));
+        assert!(failures.iter().any(|failure| failure.contains("operaciones en validación OOS")));
         assert!(failures.iter().any(|failure| failure.contains("Monte Carlo")));
         assert!(failures.iter().any(|failure| failure.contains("SPP")));
         assert!(failures.iter().any(|failure| failure.contains("meseta")));

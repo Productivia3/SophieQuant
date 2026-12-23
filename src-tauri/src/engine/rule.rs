@@ -1215,19 +1215,19 @@ mod tests {
 
     #[test]
     fn regla_de_3_condiciones_en_barras_con_pnl_a_mano() {
-        // 55 velas planas en 1,1000; la 55 cierra en 1,1010 rompiendo la
-        // ventana y cruzando EMA y SMA (las 3 condiciones activas con
-        // evento): compra en la apertura 1,1000 sin costes. La 57 cierra
-        // en 1,0990 (salida por señal) y se ejecuta en su apertura 1,1030.
-        // P&L = (1,1030 − 1,1000) × 10 000 = 30,00.
+        // La 55 cierra en 1,1010 con las 3 condiciones activas: la señal de
+        // esa vela cerrada se ejecuta en la apertura de la 56 (1,1000).
+        // La 57 cierra en 1,0990 (salida por señal) y se ejecuta en la
+        // apertura de la 58 (1,1030). P&L = 30,00.
         let t0 = 1_700_006_400i64;
         let mut bars: Vec<Bar> = (0..60).map(|i| Bar {
             time: t0 + i as i64 * 3600,
             open: 1.1000, high: 1.1002, low: 1.0998, close: 1.1000, volume: 100.0,
         }).collect();
         bars[55] = Bar { open: 1.1000, high: 1.1012, low: 1.0998, close: 1.1010, ..bars[55] };
-        bars[56] = Bar { open: 1.1020, high: 1.1025, low: 1.1015, close: 1.1020, ..bars[56] };
-        bars[57] = Bar { open: 1.1030, high: 1.1032, low: 1.0988, close: 1.0990, ..bars[57] };
+        bars[56] = Bar { open: 1.1000, high: 1.1025, low: 1.0998, close: 1.1020, ..bars[56] };
+        bars[57] = Bar { open: 1.1020, high: 1.1032, low: 1.0988, close: 1.0990, ..bars[57] };
+        bars[58] = Bar { open: 1.1030, high: 1.1032, low: 1.0988, close: 1.0990, ..bars[58] };
         let mut rule = Rule::new(Direction::Long, vec![
             Condition::PriceVsEma { period: 2 },
             Condition::PriceVsSma { period: 3 },

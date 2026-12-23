@@ -57,6 +57,9 @@ pub enum ExitReason {
     StopLoss,
     TakeProfit,
     TrailingStop,
+    /// Cierre forzado al acabar el tramo evaluado: una posición abierta
+    /// no puede esconder su pérdida fuera de las métricas.
+    EndOfData,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

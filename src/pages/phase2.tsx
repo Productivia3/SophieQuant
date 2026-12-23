@@ -302,7 +302,7 @@ export function S06Chart() {
           <div className="mt-2 flex flex-wrap items-center gap-3">
             <span className="text-xs text-muted">
               {series.trades.length} operaciones · marcadores teal = compra, rosa = venta.
-              {series.oosFrom != null && ' La zona sombreada es fuera de muestra: los parámetros no se eligieron con esos datos.'}
+              {series.oosFrom != null && ' La zona sombreada es fuera de entrenamiento (validación + holdout): los parámetros no se eligieron con esos datos.'}
             </span>
             {(series.overlays ?? []).map(o => (
               <label key={o.key} className="flex cursor-pointer items-center gap-1 text-xs text-muted">

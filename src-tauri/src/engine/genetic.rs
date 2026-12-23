@@ -67,6 +67,9 @@ pub struct GenStrat {
 pub struct BuildOutcome {
     pub strategies: Vec<GenStrat>,
     pub summary: String,
+    /// Para el aviso de comparaciones múltiples: cuántas se probaron.
+    pub candidatos_evaluados: u32,
+    pub pasaron_filtros: u32,
 }
 
 fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f64, f64) {
@@ -267,12 +270,16 @@ pub fn build(
     let mut passed: Vec<GenStrat> = Vec::new();
     let n_target = bcfg.n_target.min(2000);
     let mut iterations_left: i64 = bcfg.n_iterations.max(200) as i64;
+    // Con robustez estricta la búsqueda SOLO lee el entrenamiento (50 %):
+    // validación y holdout no se usan para escoger parámetros.
     let search_bars = if bcfg.por_robustez {
-        let cut = (bars.len() * 6 / 10).max(60);
+        let cut = super::ops::segment_bounds(bars.len()).0;
         if cut < 300 {
             return BuildOutcome {
                 strategies: passed,
                 summary: "No se pudo ejecutar: la robustez estricta requiere al menos 300 barras de entrenamiento; importa un dataset más largo.".into(),
+                candidatos_evaluados: 0,
+                pasaron_filtros: 0,
             };
         }
         &bars[..cut]
@@ -444,6 +451,11 @@ pub fn build(
     let mut summary = vec![format!(
         "Evaluación base: {candidatos_evaluados} candidatos; {pasaron_filtros} superaron todos los filtros y el mínimo de operaciones."
     )];
+    if candidatos_evaluados > 1 {
+        summary.push(format!(
+            "Aviso en sencillo: se probaron {candidatos_evaluados} estrategias para encontrar estas. Cuantas más se prueban, más fácil es que alguna parezca buena solo por suerte; por eso la validación OOS y el holdout final no se usan para buscar."
+        ));
+    }
     if candidatos_evaluados > 0 {
         summary.push(format!(
             "Mejores métricas observadas en entrenamiento: Profit factor {}, Recovery factor {}, máximo {} operaciones.",
@@ -498,7 +510,12 @@ pub fn build(
         ));
     }
 
-    BuildOutcome { strategies: passed, summary: summary.join("\n") }
+    BuildOutcome {
+        strategies: passed,
+        summary: summary.join("\n"),
+        candidatos_evaluados,
+        pasaron_filtros,
+    }
 }
 
 /// mutación gaussiana determinística por seed (mismo seed → mismos params)
@@ -573,6 +590,32 @@ mod tests {
             assert_eq!(a.rule, b.rule, "reglas idénticas");
             assert_eq!(a.result.metrics.profit_factor, b.result.metrics.profit_factor);
         }
+    }
+
+    #[test]
+    fn h6_el_holdout_no_influye_en_busqueda_ni_ranking() {
+        let bars = serie(1600);
+        let mut alteradas = bars.clone();
+        // Solo cambia el holdout final (último 20 %): ni la selección ni
+        // el orden pueden enterarse.
+        for bar in alteradas.iter_mut().skip(1280) {
+            bar.open *= 1.05; bar.high *= 1.06; bar.low *= 1.04; bar.close *= 1.05;
+        }
+        let cfg = EngineCfg::default();
+        let mut bcfg = BuildConfig::default();
+        bcfg.n_target = 4;
+        bcfg.n_iterations = 500;
+        bcfg.template_id = 1;
+        let a = build(&bars, &cfg, &bcfg, &SilentReporter);
+        let b = build(&alteradas, &cfg, &bcfg, &SilentReporter);
+        assert_eq!(a.candidatos_evaluados, b.candidatos_evaluados);
+        assert_eq!(a.strategies.len(), b.strategies.len());
+        for (x, y) in a.strategies.iter().zip(b.strategies.iter()) {
+            assert_eq!(x.rule, y.rule);
+            assert_eq!(x.robust.score, y.robust.score);
+            assert_eq!(x.robust.calificado, y.robust.calificado);
+        }
+        assert!(a.summary.contains("se probaron"), "aviso de comparaciones múltiples");
     }
 
     #[test]

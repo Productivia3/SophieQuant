@@ -77,115 +77,109 @@ pub fn run(
 /// variantes de SPP y Monte Carlo (señales invertidas, entradas aleatorias…)
 /// generan su propia lista de señales y reutilizan exactamente la misma
 /// ejecución.
+///
+/// Timing honesto (H6): la señal de la vela i se conoce al cerrarla, así que
+/// se ejecuta en la apertura de la vela i+1, igual que en ticks se ejecuta en
+/// el primer tick tras el cierre. Ejecutarla en la apertura de la propia
+/// vela i sería mirar el futuro. Si queda una posición abierta al acabar el
+/// tramo, se cierra al precio de cierre de la última vela (bid/ask según
+/// dirección): su resultado no puede quedar fuera de las métricas.
 pub fn run_signals(
     bars: &[Bar],
     signals: &[Signal],
     atr_vals: &[f64],
     cfg: &EngineCfg,
 ) -> BacktestOutput {
+    run_signals_range(bars, signals, atr_vals, cfg, 0, bars.len())
+}
+
+/// Igual que `run_signals`, pero solo opera dentro de `[start, end)`. Las
+/// señales e indicadores se calculan con las velas anteriores como
+/// calentamiento (es pasado legítimo), pero ninguna operación se abre antes
+/// de `start` ni queda abierta después de `end`. Es la base para separar
+/// entrenamiento, validación OOS y holdout sin solapes.
+pub fn run_signals_range(
+    bars: &[Bar],
+    signals: &[Signal],
+    atr_vals: &[f64],
+    cfg: &EngineCfg,
+    start: usize,
+    end: usize,
+) -> BacktestOutput {
     let mut out = BacktestOutput::default();
-    if bars.len() < 50 {
-        return out;
-    }
-    if signals.len() < bars.len() || atr_vals.len() < bars.len() {
+    let end = end.min(bars.len());
+    let start = start.min(end);
+    if end.saturating_sub(start) < 2 || signals.len() < bars.len() || atr_vals.len() < bars.len() {
         return out;
     }
 
     let slip_price = cfg.slippage * cfg.pip_size;
-    // El P&L se calcula sobre las unidades reales del instrumento:
-    // signo × (Δprecio) × contract_size × lotes. En Forex contract_size = 100 000.
     let unit_value = cfg.unit_value() * cfg.fixed_lots;
 
-    // Posición abierta: dirección, entrada, stop/objetivo vigentes y trailing.
     let mut pos: Option<Direction> = None;
     let mut entry_price = 0.0f64;
     let mut entry_time = 0i64;
+    let mut entry_idx = 0usize;
     let mut stop = 0.0f64;
     let mut stop_inicial = 0.0f64;
     let mut take = 0.0f64;
-    let mut trailing_dist = 0.0f64; // 0 = trailing desactivado
+    let mut trailing_dist = 0.0f64;
     let mut mae_px = 0.0f64;
     let mut mfe_px = 0.0f64;
 
-    for i in 1..bars.len() {
-        let sig = signals[i];
+    // Cierra la posición vigente y registra la operación.
+    macro_rules! cerrar {
+        ($px:expr, $motivo:expr, $b:expr, $i:expr) => {{
+            let dir = pos.expect("cerrar sin posición");
+            let signo = dir.sign();
+            let px: f64 = $px;
+            let b: Bar = $b;
+            let mut profit = signo * (px - entry_price) * unit_value
+                - cfg.commission_per_lot * cfg.fixed_lots;
+            let noches = (b.time.div_euclid(86_400) - entry_time.div_euclid(86_400)).max(0);
+            if noches > 0 {
+                let swap = match dir {
+                    Direction::Long => cfg.swap_long,
+                    Direction::Short => cfg.swap_short,
+                };
+                profit -= swap * noches as f64 * cfg.fixed_lots;
+            }
+            out.trades.push(Trade {
+                direction: dir,
+                open_time: entry_time,
+                open_time_ms: entry_time * 1000,
+                open_price: entry_price,
+                close_time: b.time,
+                close_time_ms: b.time * 1000,
+                close_price: px,
+                profit,
+                bars: ($i - entry_idx) as u32,
+                stop_loss: Some(stop_inicial),
+                take_profit: if cfg.tp_atr_mult > 0.0 { Some(take) } else { None },
+                exit_reason: $motivo,
+                mae: mae_px,
+                mfe: mfe_px,
+            });
+            pos = None;
+        }};
+    }
+
+    for i in start.max(1)..end {
+        // Señal de la vela anterior, ya cerrada: se ejecuta en esta apertura.
+        let sig = signals[i - 1];
         let b = bars[i];
 
+        // 1) salida por señal en la apertura
         if let Some(dir) = pos {
-            let signo = dir.sign();
-            // excursiones: lo peor y lo mejor mientras vivía la posición
-            let (adverso, favorable) = match dir {
-                Direction::Long => (entry_price - b.low, b.high - entry_price),
-                Direction::Short => (b.high - entry_price, entry_price - b.low),
-            };
-            if adverso > mae_px { mae_px = adverso; }
-            if favorable > mfe_px { mfe_px = favorable; }
-
-            // 1) stop / trailing / objetivo intra-barra (conservador: stop primero)
-            let toca_stop = match dir {
-                Direction::Long => b.low <= stop,
-                Direction::Short => b.high >= stop,
-            };
-            let toca_take = cfg.tp_atr_mult > 0.0 && match dir {
-                Direction::Long => b.high >= take,
-                Direction::Short => b.low <= take,
-            };
-            let exit = if toca_stop {
-                let motivo = if trailing_dist > 0.0 && stop != stop_inicial {
-                    ExitReason::TrailingStop
-                } else {
-                    ExitReason::StopLoss
-                };
-                Some((stop - signo * slip_price, motivo))
-            } else if toca_take {
-                Some((take - signo * slip_price, ExitReason::TakeProfit))
-            } else if sig == Signal::exit(dir) {
-                // salida por señal en la apertura de i (medio spread + slippage
-                // en contra: el long vende al bid, el short recompra al ask)
+            if sig == Signal::exit(dir) {
+                let signo = dir.sign();
                 let spread_out = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
-                Some((b.open - signo * (spread_out + slip_price), ExitReason::Signal))
-            } else {
-                None
-            };
-
-            if let Some((px, motivo)) = exit {
-                let mut profit = signo * (px - entry_price) * unit_value
-                    - cfg.commission_per_lot * cfg.fixed_lots;
-                // swap de la dirección, por cada noche con la posición abierta
-                let noches = (b.time.div_euclid(86_400) - entry_time.div_euclid(86_400)).max(0);
-                if noches > 0 {
-                    let swap = match dir {
-                        Direction::Long => cfg.swap_long,
-                        Direction::Short => cfg.swap_short,
-                    };
-                    profit -= swap * noches as f64 * cfg.fixed_lots;
-                }
-                out.trades.push(Trade {
-                    direction: dir,
-                    open_time: entry_time,
-                    open_time_ms: entry_time * 1000,
-                    open_price: entry_price,
-                    close_time: b.time,
-                    close_time_ms: b.time * 1000,
-                    close_price: px,
-                    profit,
-                    bars: i as u32, // aproximación V1, como hasta ahora
-                    stop_loss: Some(stop_inicial),
-                    take_profit: if cfg.tp_atr_mult > 0.0 { Some(take) } else { None },
-                    exit_reason: motivo,
-                    mae: mae_px,
-                    mfe: mfe_px,
-                });
-                pos = None;
-            } else if trailing_dist > 0.0 {
-                // el trailing solo se mueve a favor, al cerrar la barra
-                stop = match dir {
-                    Direction::Long => stop.max(b.high - trailing_dist),
-                    Direction::Short => stop.min(b.low + trailing_dist),
-                };
+                cerrar!(b.open - signo * (spread_out + slip_price), ExitReason::Signal, b, i);
             }
         }
 
+        // 2) entrada por señal en la apertura (sin reversión automática:
+        //    con posición abierta, una entrada contraria se ignora)
         if pos.is_none() {
             let dir = match sig {
                 Signal::EnterLong => Some(Direction::Long),
@@ -194,15 +188,14 @@ pub fn run_signals(
             };
             if let Some(dir) = dir {
                 let signo = dir.sign();
-                // el spread depende de la sesión; el long paga el ask y el
-                // short vende al bid: medio spread + slippage en contra
                 let spread_in = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
                 let px = b.open + signo * (spread_in + slip_price);
-                let a = atr_vals[i];
+                let a = atr_vals[i - 1];
                 let dist_sl = if a.is_nan() { 30.0 * cfg.pip_size } else { a * cfg.sl_atr_mult };
                 pos = Some(dir);
                 entry_price = px;
                 entry_time = b.time;
+                entry_idx = i;
                 mae_px = 0.0;
                 mfe_px = 0.0;
                 stop = px - signo * dist_sl;
@@ -219,20 +212,85 @@ pub fn run_signals(
                 };
             }
         }
+
+        // 3) intra-vela: excursiones, stop/objetivo y trailing
+        if let Some(dir) = pos {
+            let signo = dir.sign();
+            let (adverso, favorable) = match dir {
+                Direction::Long => (entry_price - b.low, b.high - entry_price),
+                Direction::Short => (b.high - entry_price, entry_price - b.low),
+            };
+            if adverso > mae_px { mae_px = adverso; }
+            if favorable > mfe_px { mfe_px = favorable; }
+
+            let toca_stop = match dir {
+                Direction::Long => b.low <= stop,
+                Direction::Short => b.high >= stop,
+            };
+            let toca_take = cfg.tp_atr_mult > 0.0 && match dir {
+                Direction::Long => b.high >= take,
+                Direction::Short => b.low <= take,
+            };
+            if toca_stop {
+                let motivo = if trailing_dist > 0.0 && stop != stop_inicial {
+                    ExitReason::TrailingStop
+                } else {
+                    ExitReason::StopLoss
+                };
+                cerrar!(stop - signo * slip_price, motivo, b, i);
+            } else if toca_take {
+                cerrar!(take - signo * slip_price, ExitReason::TakeProfit, b, i);
+            } else if trailing_dist > 0.0 {
+                stop = match dir {
+                    Direction::Long => stop.max(b.high - trailing_dist),
+                    Direction::Short => stop.min(b.low + trailing_dist),
+                };
+            }
+        }
     }
 
-    // Las MÉTRICAS se calculan sobre la curva COMPLETA (un punto por operación):
-    // si se midieran sobre la curva muestreada, el drawdown real quedaría
-    // subestimado en cuanto la estrategia tenga más de 500 operaciones.
+    // Cierre forzado al final del tramo, al bid/ask del cierre.
+    if let Some(dir) = pos {
+        let b = bars[end - 1];
+        let signo = dir.sign();
+        let spread_out = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
+        cerrar!(b.close - signo * (spread_out + slip_price), ExitReason::EndOfData, b, end - 1);
+    }
+
     let completa = metrics::equity_series(&out.trades, cfg.initial_balance, usize::MAX);
     out.metrics = metrics::compute(&out.trades, &completa, cfg.initial_balance);
-
-    // La curva que se PINTA sí puede ir muestreada (para que el gráfico siga ligero)
     let mut pintada = metrics::equity_series(&out.trades, cfg.initial_balance, 500);
     pintada.insert(0, cfg.initial_balance);
     pintada.truncate(500);
     out.equity = pintada;
     out
+}
+
+/// Backtest de una regla solo dentro de `[start, end)`, con las velas
+/// anteriores como calentamiento de indicadores. Ver `run_signals_range`.
+pub fn run_rule_range(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+    start: usize,
+    end: usize,
+) -> Result<BacktestOutput, String> {
+    rule.validate()?;
+    let end = end.min(bars.len());
+    if end < 50 {
+        return Ok(BacktestOutput::default());
+    }
+    let signals = evaluate_rule(rule, &bars[..end])?;
+    let mut full_signals = vec![Signal::None; bars.len()];
+    full_signals[..end].copy_from_slice(&signals);
+    let atr_vals = super::indicators::atr(&bars[..end], 14);
+    let mut full_atr = vec![f64::NAN; bars.len()];
+    full_atr[..end].copy_from_slice(&atr_vals);
+    let mut cfg = cfg.clone();
+    cfg.sl_atr_mult = rule.exit.sl_atr_mult;
+    cfg.tp_atr_mult = rule.exit.tp_atr_mult;
+    cfg.trailing_atr_mult = rule.exit.trailing_atr_mult;
+    Ok(run_signals_range(bars, &full_signals, &full_atr, &cfg, start, end))
 }
 
 // ── tests del motor ───────────────────────────────────────────────────
@@ -343,7 +401,8 @@ mod tests {
         let mut cfg = EngineCfg::default();
         cfg.swap_long = 5.0;    // 5 USD por lote y noche
         cfg.fixed_lots = 1.0;
-        let bars = sierra(4000, 20);
+        let mut bars = sierra(4000, 20);
+        for (i, b) in bars.iter_mut().enumerate() { b.time += i as i64 * 3600; }
         let con_swap = run(&bars, Template::MaCross, [3.0, 8.0, 0.0], &cfg);
 
         let mut cfg0 = cfg.clone();
@@ -458,7 +517,7 @@ mod tests {
         // Salida = objetivo + slippage = 1,09690.
         // P&L = (1,09985 - 1,09690) × 10 000 = 29,50.
         let bars = barras_h3(&[(11, 1.0990, 1.1005, 1.0968)]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterShort)], &cfg_h3());
+        let out = corre_h3(&bars, &[(9, Signal::EnterShort)], &cfg_h3());
         assert_eq!(out.trades.len(), 1);
         let t = &out.trades[0];
         assert_eq!(t.direction, Direction::Short);
@@ -477,7 +536,7 @@ mod tests {
         // Salida = stop + slippage = 1,10190.
         // P&L = (1,09985 - 1,10190) × 10 000 = -20,50.
         let bars = barras_h3(&[(11, 1.1010, 1.1019, 1.1000)]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterShort)], &cfg_h3());
+        let out = corre_h3(&bars, &[(9, Signal::EnterShort)], &cfg_h3());
         assert_eq!(out.trades.len(), 1);
         let t = &out.trades[0];
         assert!((t.close_price - 1.10190).abs() < 1e-9);
@@ -492,16 +551,15 @@ mod tests {
         // 1,0980 + medio spread + slippage = 1,09815.
         // P&L = (1,09985 - 1,09815) × 10 000 = 17,00.
         let bars = barras_h3(&[(11, 1.0980, 1.0985, 1.0975)]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterShort), (11, Signal::ExitShort)], &cfg_h3());
+        let out = corre_h3(&bars, &[(9, Signal::EnterShort), (10, Signal::ExitShort)], &cfg_h3());
         assert_eq!(out.trades.len(), 1);
         let t = &out.trades[0];
         assert!((t.close_price - 1.09815).abs() < 1e-9);
         assert!((t.profit - 17.00).abs() < 1e-6, "P&L {}", t.profit);
         assert_eq!(t.exit_reason, ExitReason::Signal);
-        // MAE/MFE espejo: lo peor fue la subida a 1,1002 de la barra de entrada
-        // no cuenta (se mide desde la barra siguiente); en la 11, high 1,0985
-        // queda por debajo de la entrada y low 1,0975 da MFE 0,00235.
-        assert!((t.mfe - 0.00235).abs() < 1e-9, "MFE {}", t.mfe);
+        // La salida se ejecuta en la apertura de la 11, así que su intra-vela
+        // no cuenta: el MFE es el de la vela de entrada (low 1,0998).
+        assert!((t.mfe - 0.00005).abs() < 1e-9, "MFE {}", t.mfe);
     }
 
     #[test]
@@ -514,7 +572,7 @@ mod tests {
         cfg.tp_atr_mult = 0.0;
         cfg.trailing_atr_mult = 1.0;
         let bars = barras_h3(&[(11, 1.0980, 1.0990, 1.0970), (12, 1.0975, 1.0981, 1.0972)]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterShort)], &cfg);
+        let out = corre_h3(&bars, &[(9, Signal::EnterShort)], &cfg);
         assert_eq!(out.trades.len(), 1);
         let t = &out.trades[0];
         assert!((t.close_price - 1.09805).abs() < 1e-9, "salida {}", t.close_price);
@@ -532,7 +590,7 @@ mod tests {
         cfg.tp_atr_mult = 0.0;
         cfg.trailing_atr_mult = 1.0;
         let bars = barras_h3(&[(11, 1.1020, 1.1030, 1.1010), (12, 1.1025, 1.1028, 1.1019)]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterLong)], &cfg);
+        let out = corre_h3(&bars, &[(9, Signal::EnterLong)], &cfg);
         assert_eq!(out.trades.len(), 1);
         let t = &out.trades[0];
         assert_eq!(t.direction, Direction::Long);
@@ -551,7 +609,7 @@ mod tests {
         cfg.swap_short = 5.0;
         cfg.swap_long = 99.0; // no debe usarse en una venta
         let bars = barras_h3(&[]);
-        let out = corre_h3(&bars, &[(10, Signal::EnterShort), (40, Signal::ExitShort)], &cfg);
+        let out = corre_h3(&bars, &[(9, Signal::EnterShort), (39, Signal::ExitShort)], &cfg);
         assert_eq!(out.trades.len(), 1);
         assert!((out.trades[0].profit - (-3.50)).abs() < 1e-6, "P&L {}", out.trades[0].profit);
     }
@@ -562,12 +620,23 @@ mod tests {
         // por señal de venta: una sola operación, en corto.
         let bars = barras_h3(&[(12, 1.0980, 1.0985, 1.0975)]);
         let out = corre_h3(&bars, &[
-            (10, Signal::EnterShort),
-            (11, Signal::EnterLong),
-            (12, Signal::ExitShort),
+            (9, Signal::EnterShort),
+            (10, Signal::EnterLong),
+            (11, Signal::ExitShort),
         ], &cfg_h3());
         assert_eq!(out.trades.len(), 1);
         assert_eq!(out.trades[0].direction, Direction::Short);
+    }
+
+    #[test]
+    fn h6_la_senal_de_una_vela_cerrada_se_ejecuta_en_la_siguiente() {
+        // La señal de la vela 10 solo se conoce al cerrarla: entrar en su
+        // apertura sería mirar el futuro. Debe entrar en la apertura 11.
+        let bars = barras_h3(&[(11, 1.2000, 1.2002, 1.1998), (12, 1.2000, 1.2002, 1.1998)]);
+        let out = corre_h3(&bars, &[(10, Signal::EnterLong), (11, Signal::ExitLong)], &cfg_h3());
+        assert_eq!(out.trades.len(), 1);
+        assert_eq!(out.trades[0].open_time, bars[11].time);
+        assert!((out.trades[0].open_price - 1.20015).abs() < 1e-9);
     }
 
     #[test]
