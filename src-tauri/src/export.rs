@@ -34,8 +34,85 @@ impl Platform {
     }
 }
 
+/// Versión del formato de EA generado. Sube cuando cambia el código que
+/// emite el exportador, para saber qué EA corresponde a qué generación.
+pub const EXPORT_FORMAT_VERSION: &str = "H7-1";
+
+/// Identidad de la estrategia exportada: quién es, dónde debe operar.
+/// Sin esto el EA operaría en cualquier gráfico donde se le coloque.
+#[derive(Debug, Clone, Default)]
+pub struct ExportContext {
+    pub strategy_id: Option<i64>,
+    pub symbol: String,
+    pub timeframe: String,
+}
+
+fn fnv1a64(texto: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in texto.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Número mágico del EA: estable entre exportaciones de la misma
+/// estrategia y distinto entre estrategias. Se deriva del id de la
+/// estrategia (no de la regla): si editas la regla y reexportas, el EA
+/// nuevo sigue reconociendo las posiciones que abrió el anterior. Si
+/// cambias el magic a mano en MT5, el EA dejará de ver sus posiciones.
+/// Sin id (plantilla histórica), se deriva del nombre y la regla.
+pub fn magic_number(ctx: &ExportContext, name: &str, rule: &Rule) -> i64 {
+    match ctx.strategy_id {
+        Some(id) if id > 0 => 910_000_000 + id,
+        _ => 820_000_000 + (fnv1a64(&format!("{name}|{}|{}|{:?}", ctx.symbol, ctx.timeframe, rule)) % 90_000_000) as i64,
+    }
+}
+
+/// Huella de estrategia + configuración: cambia si cambia la regla, el
+/// símbolo/timeframe o cualquier coste/tamaño relevante del backtest.
+/// Sirve para comprobar que el EA que tienes en MT5 es el que exportaste.
+pub fn strategy_hash(ctx: &ExportContext, rule: &Rule, cfg: &EngineCfg) -> String {
+    let canonico = format!(
+        "{EXPORT_FORMAT_VERSION}|{}|{}|{}|{}",
+        ctx.symbol,
+        ctx.timeframe,
+        serde_json::to_string(rule).unwrap_or_default(),
+        serde_json::to_string(cfg).unwrap_or_default(),
+    );
+    format!("{:016x}", fnv1a64(&canonico))
+}
+
+/// Espejo en Rust del cálculo de lotes del EA, para poder testear la
+/// decisión sin MetaEditor. Riesgo % > 0: lotes para que perder hasta el
+/// stop cueste ese % del equity. Riesgo 0: lote fijo. Se redondea hacia
+/// abajo al paso del broker y se limita al máximo; si queda bajo el
+/// mínimo permitido devuelve None: el EA no opera a ciegas con un tamaño
+/// que el broker rechazaría o que arriesga más de lo pedido.
+#[allow(dead_code)] // espejo testeado del EA; el motor sigue con lote fijo
+pub fn calcular_lotes(
+    riesgo_pct: f64, equity: f64, distancia_stop: f64,
+    tick_value: f64, tick_size: f64, lote_fijo: f64,
+    vol_min: f64, vol_max: f64, vol_step: f64,
+) -> Option<f64> {
+    if vol_step <= 0.0 || vol_min <= 0.0 || vol_max < vol_min { return None; }
+    let bruto = if riesgo_pct > 0.0 {
+        if equity <= 0.0 || distancia_stop <= 0.0 || tick_value <= 0.0 || tick_size <= 0.0 {
+            return None;
+        }
+        let perdida_por_lote = distancia_stop / tick_size * tick_value;
+        equity * riesgo_pct / 100.0 / perdida_por_lote
+    } else {
+        lote_fijo
+    };
+    if !bruto.is_finite() || bruto <= 0.0 { return None; }
+    let normalizado = (bruto / vol_step).floor() * vol_step;
+    if normalizado < vol_min { return None; }
+    Some(normalizado.min(vol_max))
+}
+
 /// Qué ha asumido este export y qué hay que comprobar en MetaTrader.
-pub fn verification_rule(rule: &Rule, cfg: &EngineCfg) -> serde_json::Value {
+pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportContext) -> serde_json::Value {
     let dir = rule.direction;
     let supuestos = vec![
         "Las señales se calculan con velas cerradas y se ejecutan al abrir la vela siguiente, como en el backtest sobre ticks.".to_string(),
@@ -44,9 +121,17 @@ pub fn verification_rule(rule: &Rule, cfg: &EngineCfg) -> serde_json::Value {
             cfg.spread, cfg.slippage, cfg.commission_per_lot
         ),
         format!(
-            "El tamano de posicion fue fijo ({} lotes) y el balance inicial {} USD: no hay gestion de capital dinamica.",
+            "El tamano de posicion del backtest fue fijo ({} lotes) y el balance inicial {} USD. El EA trae ese lote fijo por defecto; si activas InpRiesgoPct en MT5, el tamano pasa a ser por riesgo y los numeros ya no son comparables con el backtest.",
             cfg.fixed_lots, cfg.initial_balance
         ),
+        format!(
+            "El EA solo gestiona posiciones con su numero magico {} en {} {}: ignora posiciones manuales y de otros EA. No lo coloques dos veces en el mismo simbolo.",
+            magic_number(ctx, name, rule),
+            if ctx.symbol.is_empty() { "el simbolo del grafico" } else { &ctx.symbol },
+            ctx.timeframe.to_uppercase(),
+        ),
+        "En cuentas netting hay una sola posicion neta por simbolo: si ya existe una posicion que no es del EA, este no abrira otra para no mezclarla. En hedging cada posicion va por separado y el magic las distingue.".to_string(),
+        "Si el broker rechaza una orden (volumen, distancia minima de stop, mercado cerrado), el EA lo escribe en el registro de MT5 con el motivo y no reintenta aperturas a ciegas.".to_string(),
         format!(
             "La estrategia opera en {}: {}.",
             dir.label_es().to_lowercase(),
@@ -64,17 +149,36 @@ pub fn verification_rule(rule: &Rule, cfg: &EngineCfg) -> serde_json::Value {
         "El diagnostico de intervalos no conoce las sesiones del simbolo; compara el historico con el calendario de negociacion antes de concluir que faltan barras.".to_string(),
     ];
     let checklist = vec![
+        "Compila el .mq5 en MetaEditor: debe terminar con 0 errores. Si sale algun warning, anotalo y pasaselo a Sophie antes de seguir.".to_string(),
         "Carga el EA en MT5 con los valores por defecto que trae el archivo (no los cambies todavia).".to_string(),
-        "Usa el MISMO simbolo y la MISMA temporalidad que en el backtest.".to_string(),
+        format!(
+            "Colocalo en {} {}: si lo pones en otro simbolo o temporalidad, el EA avisa en el registro y no opera. Si tu broker usa sufijo (por ejemplo GBPUSD.r), ajusta el input del simbolo esperado al nombre exacto.",
+            if ctx.symbol.is_empty() { "el simbolo del backtest" } else { &ctx.symbol },
+            ctx.timeframe.to_uppercase(),
+        ),
+        "En Strategy Tester usa ticks reales (cada tick basado en ticks reales), el mismo periodo y el mismo balance inicial que el backtest.".to_string(),
+        "Al terminar, guarda el informe del tester anonimizado (sin numero de cuenta) junto con broker, zona horaria del servidor y especificacion del simbolo.".to_string(),
         "Comprueba el spread real del broker ahora y comparalo con el supuesto: si difiere mucho, el resultado cambiara.".to_string(),
         "Comprueba si tu broker cobra comision por lote: si la cobra, ajustala en el input del EA antes de comparar.".to_string(),
         "Cuenta las operaciones: deben ser similares a las del backtest. Si difieren mucho, la logica no esta bien portada.".to_string(),
         "Mira el informe del tester de MT5 (informe de operaciones) y compara el equity linea a linea con el del backtest.".to_string(),
         "Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.".to_string(),
-        "Recuerda: el backtest es de posicion fija y una posicion cada vez. Si en el EA anades gestion de capital o varias posiciones, los numeros dejan de ser comparables.".to_string(),
+        "Recuerda: el backtest es de posicion fija y una posicion cada vez. Si activas el lotaje por riesgo en el EA, los numeros dejan de ser comparables.".to_string(),
+        "Este EA no garantiza rentabilidad: es la traduccion de la regla probada, nada mas.".to_string(),
     ];
     serde_json::json!({
         "regla": rule.summary_name(),
+        "magic": magic_number(ctx, name, rule),
+        "simbolo": ctx.symbol,
+        "timeframe": ctx.timeframe,
+        "hash": strategy_hash(ctx, rule, cfg),
+        "versionMotor": env!("CARGO_PKG_VERSION"),
+        "versionExport": EXPORT_FORMAT_VERSION,
+        "lotaje": {
+            "modo": "fijo por defecto; riesgo porcentual si InpRiesgoPct > 0",
+            "lotesFijos": cfg.fixed_lots,
+            "riesgoPct": 0.0,
+        },
         "direccion": dir.as_str(),
         "condiciones": rule.conditions.iter().map(|c| c.label_es()).collect::<Vec<_>>(),
         "nCondiciones": rule.conditions.len(),
@@ -97,7 +201,7 @@ pub fn verification(tmpl: Template, p: [f64; 3], cfg: &EngineCfg, dir: Direction
     rule.exit.sl_atr_mult = cfg.sl_atr_mult;
     rule.exit.tp_atr_mult = cfg.tp_atr_mult;
     rule.exit.trailing_atr_mult = cfg.trailing_atr_mult;
-    let mut v = verification_rule(&rule, cfg);
+    let mut v = verification_rule("plantilla", &rule, cfg, &ExportContext::default());
     // parámetros con nombre, como antes de H5
     let mut params = serde_json::Map::new();
     for (i, name) in tmpl.param_names().iter().enumerate() {
@@ -112,17 +216,19 @@ pub fn verification(tmpl: Template, p: [f64; 3], cfg: &EngineCfg, dir: Direction
 /// Genera el EA de una regla común. Una regla inválida (más de 3
 /// condiciones, patrón incompatible, parámetros fuera de rango) se rechaza
 /// con el mismo error que en generador y editor: nada de aproximaciones.
-pub fn strategy_code_rule(platform: Platform, name: &str, rule: &Rule) -> Result<String, String> {
+pub fn strategy_code_rule(
+    platform: Platform, name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportContext,
+) -> Result<String, String> {
     rule.validate()?;
     match platform {
-        Platform::Mql5 => Ok(mql5(name, rule)),
+        Platform::Mql5 => Ok(mql5(name, rule, cfg, ctx)),
     }
 }
 
 /// Compatibilidad: EA de una plantilla histórica.
 pub fn strategy_code(platform: Platform, name: &str, tmpl: Template, p: [f64; 3], dir: Direction) -> String {
     let rule = Rule::from_template(tmpl, p, dir);
-    strategy_code_rule(platform, name, &rule)
+    strategy_code_rule(platform, name, &rule, &EngineCfg::default(), &ExportContext::default())
         .unwrap_or_else(|e| format!("// No se pudo exportar: {e}\n"))
 }
 
@@ -133,7 +239,7 @@ fn trim_num(v: f64) -> String {
 
 // ── MT5 ───────────────────────────────────────────────────────────────
 
-fn mql5(name: &str, rule: &Rule) -> String {
+fn mql5(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportContext) -> String {
     let dir = rule.direction;
     let mut inputs = String::new();
     let mut handles = String::new();
@@ -169,28 +275,47 @@ fn mql5(name: &str, rule: &Rule) -> String {
         .map(|p| pattern_mql5(*p))
         .collect::<Vec<_>>()
         .join("\n");
+    let magic = magic_number(ctx, name, rule);
+    let hash = strategy_hash(ctx, rule, cfg);
+    let simbolo = if ctx.symbol.is_empty() { "(sin fijar)".to_string() } else { ctx.symbol.clone() };
+    let timeframe = if ctx.timeframe.is_empty() { "(sin fijar)".to_string() } else { ctx.timeframe.to_uppercase() };
 
     format!(
         r#"//+------------------------------------------------------------------+
-//| {name} — Expert Advisor generated by SophieQuant (MQL5)   |
+//| {name} — Expert Advisor generado por SophieQuant (MQL5)
 //| Regla: {regla}
-//| Condiciones de entrada: {n} de 3. Direccion: {direccion}.        |
-//| Stop/objetivo/trailing en ATR; no cuentan como condiciones.      |
+//| Condiciones de entrada: {n} de 3. Direccion: {direccion}.
+//| Simbolo esperado: {simbolo}   Temporalidad esperada: {timeframe}
+//| Numero magico: {magic} (solo gestiona posiciones con este magic)
+//| Huella estrategia+configuracion: {hash}
+//| Version del motor: {version_motor}   Formato de export: {version_export}
+//| Supuestos del backtest: spread {spread} pips, slippage {slippage} pips,
+//| comision {comision} por lote, lote fijo {lotes} y balance {balance}.
+//| Senales con la vela cerrada; ejecucion al abrir la siguiente.
+//| Stop/objetivo/trailing en ATR; no cuentan como condiciones.
+//| Este EA no garantiza rentabilidad.
 //+------------------------------------------------------------------+
 #property version   "1.00"
 #property strict
+#property description "SophieQuant {hash} — {simbolo} {timeframe}, magic {magic}"
 
 #include <Trade\Trade.mqh>
 
-input double InpLots     = 0.10;
-input double InpSlAtr    = {sl};
-input double InpTpAtr    = {tp};
-input double InpTrailAtr = {trail}; // 0 = trailing desactivado
+input long   InpMagic             = {magic}; // no cambiar: identifica las posiciones de este EA
+input string InpSimboloEsperado   = "{simbolo_input}"; // vacio = sin guarda de simbolo
+input string InpTimeframeEsperado = "{timeframe_input}"; // M1 M5 M15 M30 H1 H4 D1 W1 MN1; vacio = sin guarda
+input double InpLots              = {lotes}; // lote fijo si InpRiesgoPct = 0
+input double InpRiesgoPct         = 0.0; // >0: % del equity que se pierde si salta el stop
+input ulong  InpDesviacionPuntos  = 10; // desviacion maxima aceptada al ejecutar
+input double InpSlAtr             = {sl};
+input double InpTpAtr             = {tp};
+input double InpTrailAtr          = {trail}; // 0 = trailing desactivado
 {inputs}
 CTrade trade;
 int hAtr = INVALID_HANDLE;
 {handles}
 datetime ultimaVela = 0;
+bool cierrePendiente = false;
 
 double Valor(int handle, int buffer, int shift)
 {{
@@ -200,13 +325,128 @@ double Valor(int handle, int buffer, int shift)
    return v[0];
 }}
 
+ENUM_TIMEFRAMES TimeframeEsperado()
+{{
+   if (InpTimeframeEsperado == "M1") return PERIOD_M1;
+   if (InpTimeframeEsperado == "M5") return PERIOD_M5;
+   if (InpTimeframeEsperado == "M15") return PERIOD_M15;
+   if (InpTimeframeEsperado == "M30") return PERIOD_M30;
+   if (InpTimeframeEsperado == "H1") return PERIOD_H1;
+   if (InpTimeframeEsperado == "H4") return PERIOD_H4;
+   if (InpTimeframeEsperado == "D1") return PERIOD_D1;
+   if (InpTimeframeEsperado == "W1") return PERIOD_W1;
+   if (InpTimeframeEsperado == "MN1" || InpTimeframeEsperado == "MN") return PERIOD_MN1;
+   return PERIOD_CURRENT;
+}}
+
 int OnInit()
 {{
+   if (InpSimboloEsperado != "" && _Symbol != InpSimboloEsperado)
+   {{
+      PrintFormat("SophieQuant: simbolo incorrecto. Este EA es para %s y esta en %s. No operara.",
+                  InpSimboloEsperado, _Symbol);
+      return INIT_FAILED;
+   }}
+   if (InpTimeframeEsperado != "" && Period() != TimeframeEsperado())
+   {{
+      PrintFormat("SophieQuant: temporalidad incorrecta. Este EA es para %s. No operara.",
+                  InpTimeframeEsperado);
+      return INIT_FAILED;
+   }}
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(InpDesviacionPuntos);
+   trade.SetTypeFillingBySymbol(_Symbol);
+   if (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_NETTING)
+      Print("SophieQuant: cuenta netting. Hay una sola posicion neta por simbolo; "
+            "si ya existe una posicion que no es de este EA, no abrira otra.");
    hAtr = iATR(_Symbol, PERIOD_CURRENT, 14);
 {init}   if (hAtr == INVALID_HANDLE) return INIT_FAILED;
+   PrintFormat("SophieQuant: EA listo. Magic %I64d, huella {hash}.", InpMagic);
    return INIT_SUCCEEDED;
 }}
 void OnDeinit(const int reason) {{}}
+
+// Ticket de la posicion propia (magic + simbolo), o 0 si no hay.
+// Las posiciones manuales y de otros EA se ignoran siempre.
+ulong TicketPropio()
+{{
+   for (int i = PositionsTotal() - 1; i >= 0; i--)
+   {{
+      ulong ticket = PositionGetTicket(i);
+      if (ticket == 0) continue;
+      if (PositionGetString(POSITION_SYMBOL) == _Symbol
+          && PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         return ticket;
+   }}
+   return 0;
+}}
+
+// Hay una posicion en este simbolo que no es de este EA.
+bool HayPosicionAjena()
+{{
+   for (int i = PositionsTotal() - 1; i >= 0; i--)
+   {{
+      ulong ticket = PositionGetTicket(i);
+      if (ticket == 0) continue;
+      if (PositionGetString(POSITION_SYMBOL) == _Symbol
+          && PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         return true;
+   }}
+   return false;
+}}
+
+// Comprueba el resultado de una orden y deja el rechazo en el registro
+// con su motivo. Nunca se reintenta una apertura dudosa: podria duplicar.
+bool ComprobarResultado(string accion)
+{{
+   uint ret = trade.ResultRetcode();
+   if (ret == TRADE_RETCODE_DONE || ret == TRADE_RETCODE_PLACED
+       || ret == TRADE_RETCODE_DONE_PARTIAL)
+      return true;
+   PrintFormat("SophieQuant: %s rechazada por el broker. Codigo %u: %s",
+               accion, ret, trade.ResultRetcodeDescription());
+   return false;
+}}
+
+// Lotes segun modo y limites del broker. Devuelve 0 si el tamano queda
+// bajo el minimo permitido: no operar a ciegas arriesgando mas de lo pedido.
+double CalcularLotes(double distanciaStop)
+{{
+   double volMin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double volMax  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double volStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if (volMin <= 0.0 || volStep <= 0.0 || volMax < volMin) return 0.0;
+   double bruto = InpLots;
+   if (InpRiesgoPct > 0.0)
+   {{
+      double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+      double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+      if (distanciaStop <= 0.0 || tickValue <= 0.0 || tickSize <= 0.0) return 0.0;
+      double perdidaPorLote = distanciaStop / tickSize * tickValue;
+      bruto = AccountInfoDouble(ACCOUNT_EQUITY) * InpRiesgoPct / 100.0 / perdidaPorLote;
+   }}
+   double lotes = MathFloor(bruto / volStep) * volStep;
+   if (lotes < volMin)
+   {{
+      PrintFormat("SophieQuant: el tamano calculado (%.4f) queda bajo el minimo del broker (%.4f). No se opera.",
+                  bruto, volMin);
+      return 0.0;
+   }}
+   return MathMin(lotes, volMax);
+}}
+
+double NormalizePrice(double price)
+{{
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   return NormalizeDouble(price, digits);
+}}
+
+// Distancia minima de stop que exige el broker, en precio.
+double DistanciaMinimaStop()
+{{
+   long nivel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   return nivel * SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+}}
 
 void OnTick()
 {{
@@ -224,7 +464,8 @@ void OnTick()
    datetime velaActual = iTime(_Symbol, PERIOD_CURRENT, 0);
    bool nuevaVela = (velaActual != ultimaVela);
    if (nuevaVela) ultimaVela = velaActual;
-   bool inPos = PositionSelect(_Symbol);
+   ulong ticket = TicketPropio();
+   bool inPos = (ticket != 0);
 
 {execution}
 {funciones_patrones}
@@ -232,6 +473,19 @@ void OnTick()
         regla = rule.summary_name(),
         n = rule.conditions.len(),
         direccion = dir.label_es(),
+        simbolo = simbolo,
+        timeframe = timeframe,
+        simbolo_input = ctx.symbol,
+        timeframe_input = if ctx.timeframe.is_empty() { String::new() } else { ctx.timeframe.to_uppercase() },
+        magic = magic,
+        hash = hash,
+        version_motor = env!("CARGO_PKG_VERSION"),
+        version_export = EXPORT_FORMAT_VERSION,
+        spread = trim_num(cfg.spread),
+        slippage = trim_num(cfg.slippage),
+        comision = trim_num(cfg.commission_per_lot),
+        lotes = trim_num(cfg.fixed_lots),
+        balance = trim_num(cfg.initial_balance),
         sl = trim_num(rule.exit.sl_atr_mult),
         tp = trim_num(rule.exit.tp_atr_mult),
         trail = trim_num(rule.exit.trailing_atr_mult),
@@ -500,59 +754,104 @@ fn pattern_mql5(pattern: Pattern) -> String {
 fn mql5_execution(dir: Direction) -> String {
     // Compra: entra al ask, stop debajo y objetivo encima.
     // Venta: entra al bid, stop encima y objetivo debajo (espejo).
+    // Solo se gestiona la posicion propia (magic + simbolo). Una apertura
+    // rechazada se registra y no se reintenta: podria duplicar posicion.
+    // Un cierre rechazado se reintenta en ticks siguientes sobre el mismo
+    // ticket: cerrar lo ya cerrado no abre nada, es seguro.
     let apertura = match dir {
         Direction::Long => r#"   if (nuevaVela && !inPos && enter && !exitL)
    {
-      double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      double slP = ask - sl;
-      double tpP = (tp > 0.0) ? ask + tp : 0.0;
-      trade.Buy(NormalizeLot(InpLots), _Symbol, 0.0, NormalizePrice(slP), NormalizePrice(tpP));
+      if (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_NETTING
+          && HayPosicionAjena())
+      {
+         Print("SophieQuant: cuenta netting con una posicion ajena en el simbolo. No se abre para no mezclarla.");
+      }
+      else
+      {
+         double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         double distMin = DistanciaMinimaStop();
+         double distSl = MathMax(sl, distMin);
+         double distTp = (tp > 0.0) ? MathMax(tp, distMin) : 0.0;
+         if (distSl > sl || (tp > 0.0 && distTp > tp))
+            PrintFormat("SophieQuant: stop/objetivo alejados a la distancia minima del broker (%.5f).", distMin);
+         double lotes = CalcularLotes(distSl);
+         if (lotes > 0.0)
+         {
+            trade.Buy(lotes, _Symbol, 0.0,
+                      NormalizePrice(ask - distSl),
+                      (distTp > 0.0) ? NormalizePrice(ask + distTp) : 0.0);
+            ComprobarResultado("Apertura de compra");
+         }
+      }
    }"#,
         Direction::Short => r#"   if (nuevaVela && !inPos && enter && !exitL)
    {
-      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double slP = bid + sl;
-      double tpP = (tp > 0.0) ? bid - tp : 0.0;
-      trade.Sell(NormalizeLot(InpLots), _Symbol, 0.0, NormalizePrice(slP), NormalizePrice(tpP));
+      if (AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_NETTING
+          && HayPosicionAjena())
+      {
+         Print("SophieQuant: cuenta netting con una posicion ajena en el simbolo. No se abre para no mezclarla.");
+      }
+      else
+      {
+         double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         double distMin = DistanciaMinimaStop();
+         double distSl = MathMax(sl, distMin);
+         double distTp = (tp > 0.0) ? MathMax(tp, distMin) : 0.0;
+         if (distSl > sl || (tp > 0.0 && distTp > tp))
+            PrintFormat("SophieQuant: stop/objetivo alejados a la distancia minima del broker (%.5f).", distMin);
+         double lotes = CalcularLotes(distSl);
+         if (lotes > 0.0)
+         {
+            trade.Sell(lotes, _Symbol, 0.0,
+                       NormalizePrice(bid + distSl),
+                       (distTp > 0.0) ? NormalizePrice(bid - distTp) : 0.0);
+            ComprobarResultado("Apertura de venta");
+         }
+      }
    }"#,
     };
     let trailing = match dir {
-        Direction::Long => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelect(_Symbol))
+        Direction::Long => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelectByTicket(ticket))
    {
       double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
       double nuevoSl = NormalizePrice(bid - InpTrailAtr * atrCur);
       double slActual = PositionGetDouble(POSITION_SL);
-      if (nuevoSl > slActual)
-         trade.PositionModify(_Symbol, nuevoSl, PositionGetDouble(POSITION_TP));
+      // no acercar el stop mas de lo que el broker permite
+      if (nuevoSl > slActual && bid - nuevoSl >= DistanciaMinimaStop())
+      {
+         trade.PositionModify(ticket, nuevoSl, PositionGetDouble(POSITION_TP));
+         ComprobarResultado("Trailing stop");
+      }
    }"#,
-        Direction::Short => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelect(_Symbol))
+        Direction::Short => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelectByTicket(ticket))
    {
       double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
       double nuevoSl = NormalizePrice(ask + InpTrailAtr * atrCur);
       double slActual = PositionGetDouble(POSITION_SL);
-      if (slActual == 0.0 || nuevoSl < slActual)
-         trade.PositionModify(_Symbol, nuevoSl, PositionGetDouble(POSITION_TP));
+      if ((slActual == 0.0 || nuevoSl < slActual)
+          && nuevoSl - ask >= DistanciaMinimaStop())
+      {
+         trade.PositionModify(ticket, nuevoSl, PositionGetDouble(POSITION_TP));
+         ComprobarResultado("Trailing stop");
+      }
    }"#,
     };
     format!(
         r#"{apertura}
-   else if (nuevaVela && inPos && exitL)
+   if (nuevaVela && inPos && exitL)
+      cierrePendiente = true;
+   if (cierrePendiente)
    {{
-      trade.PositionClose(_Symbol);
+      if (!inPos)
+         cierrePendiente = false;
+      else
+      {{
+         trade.PositionClose(ticket);
+         if (ComprobarResultado("Cierre por senal"))
+            cierrePendiente = false;
+      }}
    }}
 {trailing}
-}}
-
-double NormalizeLot(double lots)
-{{
-   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-   return MathMax(step, MathFloor(lots / step) * step);
-}}
-
-double NormalizePrice(double price)
-{{
-   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-   return NormalizeDouble(price, digits);
 }}"#
     )
 }
@@ -602,7 +901,7 @@ mod tests {
         let una = Rule::new(Direction::Long, vec![
             Condition::Pattern { pattern: Pattern::Hammer },
         ]).unwrap();
-        let code = strategy_code_rule(Platform::Mql5, "una", &una).unwrap();
+        let code = strategy_code_rule(Platform::Mql5, "una", &una, &EngineCfg::default(), &ExportContext::default()).unwrap();
         assert!(code.contains("Condiciones de entrada: 1 de 3"));
         assert!(code.contains("bool PatronMartillo()"));
         assert!(code.contains("bool PatronEstrellaFugaz()"), "el contrario cierra");
@@ -612,7 +911,7 @@ mod tests {
             Condition::PriceVsEma { period: 50 },
             Condition::Pattern { pattern: Pattern::BullishEngulfing },
         ]).unwrap();
-        let code = strategy_code_rule(Platform::Mql5, "dos", &dos).unwrap();
+        let code = strategy_code_rule(Platform::Mql5, "dos", &dos, &EngineCfg::default(), &ExportContext::default()).unwrap();
         assert!(code.contains("Condiciones de entrada: 2 de 3"));
         assert!(code.contains("bool enter = (activa1 && activa2) && (entrada1 || entrada2);"));
         assert!(code.contains("bool PatronEngulfingAlcista()"));
@@ -623,7 +922,7 @@ mod tests {
             Condition::CciReversion { period: 14, low: -100.0, high: 100.0 },
             Condition::Pattern { pattern: Pattern::EveningStar },
         ]).unwrap();
-        let code = strategy_code_rule(Platform::Mql5, "tres", &tres).unwrap();
+        let code = strategy_code_rule(Platform::Mql5, "tres", &tres, &EngineCfg::default(), &ExportContext::default()).unwrap();
         assert!(code.contains("Condiciones de entrada: 3 de 3"));
         assert!(code.contains("bool enter = (activa1 && activa2 && activa3) && (entrada1 || entrada2 || entrada3);"));
         assert!(code.contains("iMACD(") && code.contains("iCCI("));
@@ -643,7 +942,7 @@ mod tests {
             ],
             exit: ExitManagement::default(),
         };
-        let err = strategy_code_rule(Platform::Mql5, "mala", &mala).unwrap_err();
+        let err = strategy_code_rule(Platform::Mql5, "mala", &mala, &EngineCfg::default(), &ExportContext::default()).unwrap_err();
         assert!(err.contains("máximo 3"), "{err}");
     }
 
@@ -652,7 +951,7 @@ mod tests {
         for dir in [Direction::Long, Direction::Short] {
             for cond in Rule::catalog(dir) {
                 let rule = Rule::new(dir, vec![cond.clone()]).unwrap();
-                let code = strategy_code_rule(Platform::Mql5, "cat", &rule)
+                let code = strategy_code_rule(Platform::Mql5, "cat", &rule, &EngineCfg::default(), &ExportContext::default())
                     .unwrap_or_else(|e| panic!("{}: {e}", cond.label_es()));
                 assert!(code.contains("bool enter ="), "{}", cond.label_es());
                 assert!(!code.contains("EMPTY_VALUE;") || code.contains("Valor("));
@@ -676,13 +975,13 @@ mod tests {
         let code = strategy_code(Platform::Mql5, "S002", Template::MaCross, [12.0, 48.0, 0.0], Direction::Short);
         assert!(code.contains("trade.Sell("), "la venta abre con Sell: {code}");
         assert!(!code.contains("trade.Buy("));
-        assert!(code.contains("double slP = bid + sl;"), "SL encima");
-        assert!(code.contains("double tpP = (tp > 0.0) ? bid - tp : 0.0;"), "TP debajo");
+        assert!(code.contains("NormalizePrice(bid + distSl)"), "SL encima");
+        assert!(code.contains("NormalizePrice(bid - distTp)"), "TP debajo");
         assert!(code.contains("Direccion: Venta"));
         // espejo: en venta la entrada es la salidaL del cruce (cruce bajista)
         assert!(code.contains("bool entrada1 = salidaL1;"), "entrada short espejo");
         assert!(code.contains("bool salida1 = entradaL1;"), "cierre short espejo");
-        assert!(code.contains("input double InpTrailAtr = 0.0;"));
+        assert!(code.contains("InpTrailAtr          = 0.0;"));
         assert!(code.contains("nuevoSl < slActual"), "trailing short solo baja el stop");
     }
 
@@ -691,10 +990,105 @@ mod tests {
         let code = strategy_code(Platform::Mql5, "S001", Template::MaCross, [12.0, 48.0, 0.0], Direction::Long);
         assert!(code.contains("trade.Buy("));
         assert!(!code.contains("trade.Sell("));
-        assert!(code.contains("double slP = ask - sl;"));
-        assert!(code.contains("double tpP = (tp > 0.0) ? ask + tp : 0.0;"));
+        assert!(code.contains("NormalizePrice(ask - distSl)"));
+        assert!(code.contains("NormalizePrice(ask + distTp)"));
         let v = verification(Template::MaCross, [12.0, 48.0, 0.0], &EngineCfg::default(), Direction::Short);
         assert_eq!(v["direccion"], "short");
         assert!(v.to_string().contains("stop encima de la entrada"));
     }
+    fn ctx(id: i64) -> ExportContext {
+        ExportContext { strategy_id: Some(id), symbol: "GBPUSD".into(), timeframe: "h1".into() }
+    }
+
+    #[test]
+    fn h7_magic_estable_por_estrategia_y_distinto_entre_ellas() {
+        let regla = Rule::new(Direction::Long, vec![Condition::PriceVsEma { period: 50 }]).unwrap();
+        let otra = Rule::new(Direction::Long, vec![Condition::PriceVsEma { period: 20 }]).unwrap();
+        // misma estrategia, regla editada: el magic no cambia, así el EA
+        // nuevo sigue viendo las posiciones del anterior
+        assert_eq!(magic_number(&ctx(7), "a", &regla), magic_number(&ctx(7), "a", &otra));
+        assert_ne!(magic_number(&ctx(7), "a", &regla), magic_number(&ctx(8), "a", &regla));
+        let code = strategy_code_rule(Platform::Mql5, "a", &regla, &EngineCfg::default(), &ctx(7)).unwrap();
+        assert!(code.contains("input long   InpMagic             = 910000007;"), "{code}");
+        assert!(code.contains("trade.SetExpertMagicNumber(InpMagic);"));
+        assert!(code.contains("PositionGetInteger(POSITION_MAGIC) == InpMagic"));
+        assert!(code.contains("ulong TicketPropio()"));
+        assert!(!code.contains("PositionSelect(_Symbol)"), "nada de mirar cualquier posición del símbolo");
+        assert!(code.contains("trade.PositionClose(ticket)"));
+        assert!(code.contains("trade.PositionModify(ticket,"));
+        assert!(code.contains("ACCOUNT_MARGIN_MODE_RETAIL_NETTING"));
+        assert!(code.contains("HayPosicionAjena()"));
+    }
+
+    #[test]
+    fn h7_hash_cambia_con_regla_y_configuracion() {
+        let cfg = EngineCfg::default();
+        let r1 = Rule::new(Direction::Long, vec![Condition::PriceVsEma { period: 50 }]).unwrap();
+        let r2 = Rule::new(Direction::Long, vec![Condition::PriceVsEma { period: 51 }]).unwrap();
+        assert_eq!(strategy_hash(&ctx(7), &r1, &cfg), strategy_hash(&ctx(7), &r1, &cfg));
+        assert_ne!(strategy_hash(&ctx(7), &r1, &cfg), strategy_hash(&ctx(7), &r2, &cfg));
+        let mut cfg2 = cfg.clone();
+        cfg2.fixed_lots = 0.2;
+        assert_ne!(strategy_hash(&ctx(7), &r1, &cfg), strategy_hash(&ctx(7), &r1, &cfg2));
+        let code = strategy_code_rule(Platform::Mql5, "a", &r1, &cfg, &ctx(7)).unwrap();
+        assert!(code.contains(&strategy_hash(&ctx(7), &r1, &cfg)));
+        assert!(code.contains("Simbolo esperado: GBPUSD"));
+        assert!(code.contains("Temporalidad esperada: H1"));
+        assert!(code.contains("input string InpSimboloEsperado   = \"GBPUSD\";"));
+        assert!(code.contains("input string InpTimeframeEsperado = \"H1\";"));
+        assert!(code.contains("simbolo incorrecto"));
+        assert!(code.contains("return INIT_FAILED;"));
+    }
+
+    #[test]
+    fn h7_lotaje_por_riesgo_y_limites() {
+        // equity 10000, riesgo 1% = 100; stop 0.0020, tick 0.00001 vale 1
+        // por lote: pérdida por lote 200 -> 0.5 lotes
+        assert_eq!(calcular_lotes(1.0, 10_000.0, 0.0020, 1.0, 0.00001, 0.1, 0.01, 50.0, 0.01), Some(0.5));
+        // redondea hacia abajo al paso
+        assert_eq!(calcular_lotes(1.0, 10_000.0, 0.0030, 1.0, 0.00001, 0.1, 0.01, 50.0, 0.01), Some(0.33));
+        // bajo el mínimo: no operar
+        assert_eq!(calcular_lotes(0.01, 100.0, 0.0020, 1.0, 0.00001, 0.1, 0.01, 50.0, 0.01), None);
+        // fijo normalizado y limitado al máximo
+        assert_eq!(calcular_lotes(0.0, 10_000.0, 0.0020, 1.0, 0.00001, 0.105, 0.01, 50.0, 0.01), Some(0.10));
+        assert_eq!(calcular_lotes(0.0, 10_000.0, 0.0020, 1.0, 0.00001, 99.0, 0.01, 50.0, 0.01), Some(50.0));
+        assert_eq!(calcular_lotes(0.0, 10_000.0, 0.0020, 1.0, 0.00001, 0.001, 0.01, 50.0, 0.01), None);
+        // el EA lleva el mismo criterio y los límites del broker
+        let r = Rule::new(Direction::Short, vec![
+            Condition::MacdCross { fast: 12, slow: 26, signal: 9 },
+            Condition::CciReversion { period: 14, low: -100.0, high: 100.0 },
+            Condition::Pattern { pattern: Pattern::EveningStar },
+        ]).unwrap();
+        let code = strategy_code_rule(Platform::Mql5, "tres", &r, &EngineCfg::default(), &ctx(9)).unwrap();
+        for trozo in ["InpRiesgoPct", "SYMBOL_VOLUME_MIN", "SYMBOL_VOLUME_MAX",
+                      "SYMBOL_VOLUME_STEP", "SYMBOL_TRADE_TICK_VALUE",
+                      "queda bajo el minimo del broker", "double CalcularLotes("] {
+            assert!(code.contains(trozo), "falta {trozo}");
+        }
+    }
+
+    #[test]
+    fn h7_rechazos_visibles_y_distancia_minima() {
+        let r = Rule::new(Direction::Long, vec![Condition::PriceVsEma { period: 50 }]).unwrap();
+        let code = strategy_code_rule(Platform::Mql5, "a", &r, &EngineCfg::default(), &ctx(3)).unwrap();
+        for trozo in ["ComprobarResultado(\"Apertura de compra\")",
+                      "ComprobarResultado(\"Cierre por senal\")",
+                      "ComprobarResultado(\"Trailing stop\")",
+                      "trade.ResultRetcodeDescription()",
+                      "SYMBOL_TRADE_STOPS_LEVEL",
+                      "cierrePendiente"] {
+            assert!(code.contains(trozo), "falta {trozo}");
+        }
+        let v = verification_rule("a", &r, &EngineCfg::default(), &ctx(3));
+        assert_eq!(v["magic"], 910000003);
+        assert_eq!(v["simbolo"], "GBPUSD");
+        assert_eq!(v["timeframe"], "h1");
+        assert!(v["hash"].as_str().unwrap().len() == 16);
+        let texto = v.to_string();
+        assert!(texto.contains("MetaEditor"));
+        assert!(texto.contains("ticks reales"));
+        assert!(texto.contains("netting"));
+        assert!(texto.contains("no garantiza rentabilidad"));
+    }
+
 }

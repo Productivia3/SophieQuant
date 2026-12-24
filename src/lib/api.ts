@@ -661,11 +661,20 @@ export const api = {
       code: genStubCode(platform, s?.name ?? 'strategy', s?.direction ?? 'long', s?.rule),
       verificacion: {
         regla: s?.rule?.summary ?? 'Regla de ejemplo',
+        magic: 910_000_000 + strategyId,
+        simbolo: s?.symbol ?? symbolsSeed.find(x => x.id === s?.symbolId)?.name ?? '',
+        timeframe: s?.timeframe ?? '',
+        hash: 'ejemplo-navegador',
+        versionMotor: 'ejemplo',
+        versionExport: 'H7-1',
+        lotaje: { modo: 'fijo por defecto; riesgo porcentual si InpRiesgoPct > 0', lotesFijos: 0.1, riesgoPct: 0 },
         parametros: { p1: 20, p2: 50 },
         supuestos: [
           'Los datos son de BARRAS, no de ticks: dentro de la barra el EA ve un precio que el backtest no ve.',
           'El backtest aplico 1.0 pips de spread, 0.5 de slippage y 0.00 por lote de comision; el broker puede aplicar otros.',
-          'El tamano de posicion fue fijo (0.1 lotes) y el balance inicial 10000 USD: no hay gestion de capital dinamica.',
+          'El tamano del backtest fue fijo (0.1 lotes). El EA trae ese lote por defecto; si activas el riesgo porcentual en MT5, los numeros dejan de ser comparables.',
+          'El EA solo gestiona posiciones con su numero magico: ignora posiciones manuales y de otros EA. En cuentas netting no abrira si ya hay una posicion ajena en el simbolo.',
+          'Si el broker rechaza una orden, el EA lo escribe en el registro de MT5 con el motivo.',
           s?.direction === 'short'
             ? 'La estrategia opera en venta: vende esperando que el precio baje, con stop encima de la entrada y objetivo debajo.'
             : 'La estrategia opera en compra: compra esperando que el precio suba, con stop debajo de la entrada y objetivo encima.',
@@ -673,14 +682,17 @@ export const api = {
           'El diagnostico de intervalos no conoce las sesiones del simbolo; compara el historico con el calendario de negociacion antes de concluir que faltan barras.',
         ],
         checklist: [
+          'Compila el .mq5 en MetaEditor: debe terminar con 0 errores. Anota cualquier warning.',
           'Carga el EA en MT5 con los valores por defecto que trae el archivo.',
+          'En Strategy Tester usa ticks reales, el mismo periodo y el mismo balance inicial que el backtest.',
+          'Guarda el informe del tester anonimizado, con broker, zona horaria del servidor y especificacion del simbolo.',
           'Usa el MISMO simbolo y la MISMA temporalidad que en el backtest.',
           'Comprueba el spread real del broker ahora y comparalo con el supuesto.',
           'Comprueba si tu broker cobra comision por lote y ajustala en el input del EA.',
           'Cuenta las operaciones: deben ser similares a las del backtest.',
           'Mira el informe del tester de MT5 y compara el equity linea a linea.',
           'Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.',
-          'El backtest es de posicion fija y una posicion cada vez: no anadas gestion de capital al EA.',
+          'El backtest es de posicion fija y una posicion cada vez. Este EA no garantiza rentabilidad.',
         ],
         plataforma: 'MetaTrader 5',
         documento: 'replica/export-verificacion.md',
@@ -1531,6 +1543,18 @@ export interface SavedStrategy {
 // ── Verificacion del export ─────────────────────────────────────────
 export interface ExportVerificacion {
   regla: string
+  /** Identidad del EA (H7): magic propio, símbolo/timeframe esperados y huella. */
+  magic?: number
+  simbolo?: string
+  timeframe?: string
+  hash?: string
+  versionMotor?: string
+  versionExport?: string
+  lotaje?: { modo: string; lotesFijos: number; riesgoPct: number }
+  direccion?: string
+  condiciones?: string[]
+  nCondiciones?: number
+  maxCondiciones?: number
   parametros: Record<string, number>
   supuestos: string[]
   checklist: string[]

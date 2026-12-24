@@ -1110,11 +1110,14 @@ pub fn export_strategy(
 ) -> Result<serde_json::Value, String> {
     let plat = Platform::from_str(&platform).ok_or("plataforma no soportada: solo se exporta a MetaTrader 5 (MQL5)")?;
     let db = state.db.lock();
-    let (name, template_id, params_json, logic_json, direction_saved):
-        (String, Option<i64>, Option<String>, Option<String>, Option<String>) = db
-        .query_row("select name, template_id, params, logic, direction from strategies where id = ?1", q![strategy_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        }).optional().map_err(|e| e.to_string())?
+    let (name, template_id, params_json, logic_json, direction_saved, symbol, timeframe):
+        (String, Option<i64>, Option<String>, Option<String>, Option<String>, String, String) = db
+        .query_row(
+            "select s.name, s.template_id, s.params, s.logic, s.direction, sym.name, s.timeframe \
+             from strategies s join symbols sym on sym.id = s.symbol_id where s.id = ?1",
+            q![strategy_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            }).optional().map_err(|e| e.to_string())?
         .ok_or("estrategia no encontrada")?;
     let direction = Direction::from_saved(direction_saved.as_deref());
     // la configuracion real con la que se corrio el backtest: los supuestos del
@@ -1135,8 +1138,16 @@ pub fn export_strategy(
     let rule = Rule::from_saved(
         logic_json.as_deref(), params_json.as_deref(), template_id, direction, Some(&cfg),
     )?;
-    let code = export::strategy_code_rule(plat, &name, &rule)?;
-    let verificacion = export::verification_rule(&rule, &cfg);
+    // identidad del EA: magic estable por estrategia y guarda de
+    // símbolo/timeframe, para que no opere donde no debe ni gestione
+    // posiciones ajenas
+    let ctx = export::ExportContext {
+        strategy_id: Some(strategy_id),
+        symbol,
+        timeframe,
+    };
+    let code = export::strategy_code_rule(plat, &name, &rule, &cfg, &ctx)?;
+    let verificacion = export::verification_rule(&name, &rule, &cfg, &ctx);
 
     drop(db);
     let db2 = state.db.lock();

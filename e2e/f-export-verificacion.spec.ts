@@ -32,6 +32,10 @@ test.describe('Verificación del export', () => {
     expect(cuerpo).toMatch(/BARRAS, no de ticks/)
     expect(cuerpo).toMatch(/opera en (compra|venta)/i)
     expect(cuerpo).toMatch(/documento completo/i)
+    // identidad H7: magic, simbolo/timeframe y lotaje visibles
+    expect(cuerpo).toMatch(/Identidad del EA: número mágico 910000\d+/)
+    expect(cuerpo).toMatch(/solo opera en/)
+    expect(cuerpo).toMatch(/MetaEditor/)
 
     const a11y = await new AxeConstructor({ page }).analyze()
     expect(a11y.violations).toEqual([])

@@ -265,7 +265,15 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   trailing; R5.6 hash, supuestos y checklist por export; R5.4 compilación
   de cada fixture en MetaEditor y Tester con ticks reales; R5.5 hedging y
   netting. R5.3, retirar MT4, ya está hecho por D4 (2026-12-23) y no es
-  trabajo de este hito.
+  trabajo de este hito. Avance 2026-12-24: número mágico estable por
+  estrategia y gestión solo de posiciones propias (con guarda netting),
+  lotaje fijo del backtest por defecto y riesgo porcentual opcional con
+  límites min/max/step del broker (bajo el mínimo no opera), rechazos del
+  broker registrados con motivo, distancia mínima de stop respetada e
+  identidad del EA (símbolo/timeframe esperados con guarda, huella de
+  estrategia+configuración y versiones). Pendiente de H7: R5.4, compilar
+  en MetaEditor y contrastar en Strategy Tester con ticks reales, que
+  necesita el Windows de Jesús; sin eso no hay paridad demostrada.
 - **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
   solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
   8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador

@@ -1135,6 +1135,14 @@ export function S22Export() {
                     ))}
                   </p>
 
+                  {verif.magic !== undefined && (
+                    <p className="mb-2 text-xs text-muted">
+                      Identidad del EA: número mágico <b className="text-text">{verif.magic}</b>
+                      {verif.simbolo && <> · solo opera en <b className="text-text">{verif.simbolo} {verif.timeframe?.toUpperCase()}</b></>}
+                      {verif.lotaje && <> · lotaje {verif.lotaje.lotesFijos} lotes fijo (riesgo % opcional en MT5)</>}
+                      {verif.hash && <> · huella <span className="font-mono">{verif.hash}</span></>}
+                    </p>
+                  )}
                   <h4 className="mb-1 text-xs font-semibold text-muted">Lo que el backtest ha asumido</h4>
                   <ul className="mb-3 list-inside list-disc text-xs text-muted">
                     {verif.supuestos.map((s, i) => <li key={i}>{s}</li>)}
