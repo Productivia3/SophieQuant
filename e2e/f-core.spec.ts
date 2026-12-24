@@ -342,6 +342,8 @@ test.describe('F02 revisar resultados', () => {
     await expect(page.getByText('Venta', { exact: true }).first()).toBeVisible()
     await expect(page.getByText(/vende esperando que el precio baje/i)).toBeVisible()
     await expect(page.getByText(/stop encima de la entrada/i)).toBeVisible()
+    // R1.2: la ficha enseña los costes totales de la corrida
+    await expect(page.getByText(/costes totales/i).first()).toBeVisible()
     const a11y = await new AxeConstructor({ page }).analyze()
     expect(a11y.violations).toEqual([])
   })

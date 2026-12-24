@@ -70,6 +70,7 @@ function synthStrategy(id: number, symbolId: number, tf: Timeframe): StrategyRec
 
 function mkMetrics(): Metrics {
   const pf = +(0.9 + rnd() * 1.6).toFixed(3)
+  const nTrades = 40 + Math.floor(rnd() * 900)
   return {
     netProfit: +(rnd() * 40_000 - 5_000).toFixed(2),
     grossProfit: +(rnd() * 90_000).toFixed(2),
@@ -81,7 +82,8 @@ function mkMetrics(): Metrics {
     sortino: +(rnd() * 4 - 0.2).toFixed(2),
     zScore: +(rnd() * 4 - 2).toFixed(2),
     rSquared: +rnd().toFixed(3),
-    nTrades: 40 + Math.floor(rnd() * 900),
+    nTrades,
+    totalCosts: +(nTrades * 3.2).toFixed(2),
     avgTrade: +(rnd() * 240 - 40).toFixed(2),
     wfe: +(rnd() * 100).toFixed(1),
   }

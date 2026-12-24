@@ -653,17 +653,17 @@ fn persist_tick_backtest(
     db.execute(
         "insert into backtest_runs (strategy_id, data_file_id, engine_cfg,
            net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
-           sortino, z_score, r_squared, n_trades, avg_trade, wfe, equity, oos_frac,
-           mode, status)
+           sortino, z_score, r_squared, n_trades, avg_trade, wfe, total_costs,
+           equity, oos_frac, mode, status)
          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                 ?15, 0, ?16, null, 'ticks', 'done')",
+                 ?15, 0, ?16, ?17, null, 'ticks', 'done')",
         q![
             plan.strategy_id,
             plan.data_file_id,
             serde_json::to_string(&plan.cfg).unwrap_or_default(),
             m.net_profit, m.gross_profit, m.profit_factor, m.win_rate, m.max_dd,
             m.rdd, m.sharpe, m.sortino, m.z_score, m.r_squared,
-            m.n_trades as i64, m.avg_trade,
+            m.n_trades as i64, m.avg_trade, m.total_costs,
             serde_json::to_string(&resultado.output.equity).unwrap_or_default(),
         ],
     )
@@ -674,6 +674,29 @@ fn persist_tick_backtest(
     const MAX_TRADES: usize = 500;
     let total_trades = resultado.output.trades.len();
     let trades: Vec<_> = resultado.output.trades.iter().take(MAX_TRADES).collect();
+    // R1.2: desglose agregado de toda la corrida (no solo de la muestra
+    // acotada de operaciones); null si alguna operación no trae desglose
+    let costes = if resultado.output.trades.iter().all(|t| t.costs.is_some()) {
+        let mut suma = crate::engine::types::TradeCosts::default();
+        for t in &resultado.output.trades {
+            let c = t.costs.unwrap();
+            suma.gross_profit += c.gross_profit;
+            suma.spread += c.spread;
+            suma.slippage += c.slippage;
+            suma.commission += c.commission;
+            suma.swap += c.swap;
+        }
+        serde_json::json!({
+            "grossProfit": suma.gross_profit,
+            "spread": suma.spread,
+            "slippage": suma.slippage,
+            "commission": suma.commission,
+            "swap": suma.swap,
+            "total": suma.total(),
+        })
+    } else {
+        serde_json::Value::Null
+    };
     Ok(serde_json::json!({
         "runId": run_id,
         "mode": "ticks",
@@ -690,6 +713,7 @@ fn persist_tick_backtest(
         "equity": resultado.output.equity,
         "trades": trades,
         "tradesTruncadas": total_trades > MAX_TRADES,
+        "costes": costes,
         "posicionAbierta": resultado.posicion_abierta,
         "comparacion": comparacion,
     }))
@@ -886,8 +910,9 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                 conn.execute(
                     "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, build_id,
                        net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
-                       sortino, z_score, r_squared, n_trades, avg_trade, wfe, equity, oos_frac, status)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, 'done')",
+                       sortino, z_score, r_squared, n_trades, avg_trade, wfe, total_costs,
+                       equity, oos_frac, status)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, 'done')",
                     q![sid, data_file_id,
                        serde_json::to_string(&engine_cfg).unwrap_or_default(), build_id,
                        s.result.metrics.net_profit, s.result.metrics.gross_profit,
@@ -895,6 +920,7 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        s.result.metrics.max_dd, s.result.metrics.rdd, s.result.metrics.sharpe,
                        s.result.metrics.sortino, s.result.metrics.z_score, s.result.metrics.r_squared,
                        s.result.metrics.n_trades as i64, s.result.metrics.avg_trade,
+                       s.result.metrics.total_costs,
                        serde_json::to_string(&s.result.equity).unwrap_or_default(),
                        ops::oos_frac_of(&bars, &s.result.trades)],
                 ).map(|_| sid)
@@ -1055,7 +1081,7 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
         "select s.id, s.name, sy.name, s.timeframe, s.status, s.template_id,
                 b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.sharpe, b.n_trades,
                 b.r_squared, b.z_score, b.avg_trade, b.rdd, b.equity, b.oos_frac,
-                s.params, s.logic, s.direction
+                s.params, s.logic, s.direction, b.total_costs
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id
@@ -1090,6 +1116,7 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
                 "zScore": r.get::<_, Option<f64>>(13)?,
                 "avgTrade": r.get::<_, Option<f64>>(14)?,
                 "rdd": r.get::<_, Option<f64>>(15)?,
+                "totalCosts": r.get::<_, Option<f64>>(21)?,
             },
             "lastRun": {
                 "equity": equity_raw.and_then(|e| serde_json::from_str::<Vec<f64>>(&e).ok()),

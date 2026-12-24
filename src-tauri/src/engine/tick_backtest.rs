@@ -9,10 +9,8 @@
 //! - Señal: al cerrar una vela del timeframe de la estrategia se evalúa la
 //!   plantilla con esa vela ya cerrada y la señal se ejecuta en el primer
 //!   tick posterior al cierre (el tick que abre la vela siguiente, como el
-//!   OnTick de un EA de MT5). En barras, en cambio, la señal de la vela i se
-//!   ejecuta en la apertura de la propia vela i: es el comportamiento
-//!   histórico del motor en barras y no se ha cambiado, pero conviene
-//!   saberlo al comparar ambos resultados.
+//!   OnTick de un EA de MT5). En barras, desde H6, la señal de la vela
+//!   cerrada también se ejecuta en la apertura de la siguiente.
 //! - Compra entra al ask de ese tick y sale por señal al bid; venta entra
 //!   al bid y sale por señal al ask. El spread ya está dentro del bid/ask
 //!   real, así que NO se suma el spread modelado de barras (sería cobrarlo
@@ -27,9 +25,11 @@
 //!   en venta), en vez de al cerrar la vela como en barras.
 //! - Comisión por lote y swap por noche (swap_short en ventas) igual que
 //!   en barras. Una posición cada vez, sin reversión automática.
+//! - Cada operación lleva su desglose de costes (R1.2, ver TradeCosts):
+//!   bruto a precio medio de los ticks de entrada y salida, menos el
+//!   spread real, el slippage, la comisión y el swap, da el neto.
 //! - Si al acabar los ticks queda una posición abierta, no se fuerza su
-//!   cierre: queda fuera de las operaciones y se informa aparte, igual que
-//!   el motor en barras deja abierta la última posición.
+//!   cierre: queda fuera de las operaciones y se informa aparte.
 //!
 //! Todo es en streaming: los ticks llegan por iterador/callback (desde el
 //! .sqt o el parser MT5) y nunca se cargan años de ticks en memoria. Las
@@ -46,7 +46,7 @@ use super::metrics;
 use super::rule::{evaluate_rule, Condition, ExitManagement, Rule, RuleEvaluator};
 use super::rules::{Signal, Template};
 use super::ticks::{Tick, TickBarAggregator};
-use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade};
+use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade, TradeCosts};
 
 /// Posición que sigue abierta al acabar los ticks (no cuenta como operación).
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +86,11 @@ pub struct TickBacktestOutput {
 struct Position {
     dir: Direction,
     entry_price: f64,
+    // R1.2: precio medio del tick de entrada y medio spread / slippage
+    // pagados al entrar, para el desglose de costes de la operación.
+    entry_mid: f64,
+    entry_spread: f64,
+    entry_slip: f64,
     entry_time_ms: i64,
     stop: f64,
     stop_inicial: f64,
@@ -263,7 +268,9 @@ impl TickBacktester {
                     Direction::Long => tick.bid,
                     Direction::Short => tick.ask,
                 };
-                self.close_position(px, tick.time_ms, motivo);
+                let mid = (tick.bid + tick.ask) / 2.0;
+                let medio_spread = (tick.ask - tick.bid) / 2.0;
+                self.close_position(px, mid, medio_spread, 0.0, tick.time_ms, motivo);
                 cerro_en_este_tick = true;
             }
         }
@@ -282,7 +289,9 @@ impl TickBacktester {
                             Direction::Short => tick.ask + slip,
                         };
                         let _ = signo;
-                        self.close_position(px, tick.time_ms, ExitReason::Signal);
+                        let mid = (tick.bid + tick.ask) / 2.0;
+                        let medio_spread = (tick.ask - tick.bid) / 2.0;
+                        self.close_position(px, mid, medio_spread, slip, tick.time_ms, ExitReason::Signal);
                     }
                     (None, Signal::EnterLong) => self.open_position(Direction::Long, tick, atr),
                     (None, Signal::EnterShort) => self.open_position(Direction::Short, tick, atr),
@@ -327,6 +336,9 @@ impl TickBacktester {
         self.pos = Some(Position {
             dir,
             entry_price: px,
+            entry_mid: (tick.bid + tick.ask) / 2.0,
+            entry_spread: (tick.ask - tick.bid) / 2.0,
+            entry_slip: slip,
             entry_time_ms: tick.time_ms,
             stop,
             stop_inicial: stop,
@@ -338,24 +350,43 @@ impl TickBacktester {
         });
     }
 
-    fn close_position(&mut self, px: f64, time_ms: i64, motivo: ExitReason) {
+    fn close_position(
+        &mut self,
+        px: f64,
+        ref_px: f64,
+        spread_out: f64,
+        slip_out: f64,
+        time_ms: i64,
+        motivo: ExitReason,
+    ) {
         let Some(pos) = self.pos.take() else { return };
         let signo = pos.dir.sign();
         let unit_value = self.cfg.unit_value() * self.cfg.fixed_lots;
-        let mut profit = signo * (px - pos.entry_price) * unit_value
-            - self.cfg.commission_per_lot * self.cfg.fixed_lots;
+        let commission = self.cfg.commission_per_lot * self.cfg.fixed_lots;
         // swap de la dirección por cada noche con la posición abierta,
         // mismo criterio que en barras (días de la hora servidor)
         let noches = ((time_ms / 1000).div_euclid(86_400)
             - (pos.entry_time_ms / 1000).div_euclid(86_400))
         .max(0);
-        if noches > 0 {
-            let swap = match pos.dir {
+        let swap = if noches > 0 {
+            let tarifa = match pos.dir {
                 Direction::Long => self.cfg.swap_long,
                 Direction::Short => self.cfg.swap_short,
             };
-            profit -= swap * noches as f64 * self.cfg.fixed_lots;
-        }
+            tarifa * noches as f64 * self.cfg.fixed_lots
+        } else {
+            0.0
+        };
+        // el neto es el cálculo de siempre; el desglose (R1.2) lo itemiza:
+        // bruto a precio medio menos spread, slippage, comisión y swap
+        let profit = signo * (px - pos.entry_price) * unit_value - commission - swap;
+        let costs = TradeCosts {
+            gross_profit: signo * (ref_px - pos.entry_mid) * unit_value,
+            spread: (pos.entry_spread + spread_out) * unit_value,
+            slippage: (pos.entry_slip + slip_out) * unit_value,
+            commission,
+            swap,
+        };
         self.trades.push(Trade {
             direction: pos.dir,
             open_time: pos.entry_time_ms / 1000,
@@ -365,6 +396,7 @@ impl TickBacktester {
             close_time_ms: time_ms,
             close_price: px,
             profit,
+            costs: Some(costs),
             bars: (self.n_bars - pos.entry_bar).max(0) as u32,
             stop_loss: Some(pos.stop_inicial),
             take_profit: pos.take,
@@ -685,6 +717,44 @@ mod tests {
         assert!((t.open_price - 1.10025).abs() < 1e-9);
         assert!((t.close_price - 1.10295).abs() < 1e-9);
         assert!((t.profit - 27.00).abs() < 1e-6, "P&L {}", t.profit);
+    }
+
+    #[test]
+    fn desglose_de_costes_en_ticks_compra_y_venta() {
+        // R1.2: neto = bruto - (spread + slippage + comisión + swap), con el
+        // bruto a precio medio (mid) de los ticks de entrada y salida.
+        // Compra: mid 1,1001 -> 1,1031 = bruto 30,00. Venta espejo:
+        // mid 1,1001 -> 1,0971 = bruto 30,00. En ambas: spread medio +
+        // medio = 2,00; slippage 0,5 + 0,5 pips = 1,00; comisión 0,70;
+        // swap una noche 0,50. Total 4,20 y neto 25,80.
+        for (entrada, salida, bid_salida, ask_salida) in [
+            (Signal::EnterLong, Signal::ExitLong, 1.1030, 1.1032),
+            (Signal::EnterShort, Signal::ExitShort, 1.0970, 1.0972),
+        ] {
+            let mut cfg = cfg_h4();
+            cfg.slippage = 0.5;
+            cfg.commission_per_lot = 7.0;
+            cfg.swap_long = 5.0;
+            cfg.swap_short = 5.0;
+            let mut e = TickBacktester::new_manual("h1", &cfg).unwrap();
+            e.queue_signal(entrada, 0.0010);
+            e.push_tick(&tick(10, 1.1000, 1.1002));
+            e.queue_signal(salida, 0.0010);
+            // salida al día siguiente: una noche de swap
+            e.push_tick(&tick(90_000, bid_salida, ask_salida));
+            let out = e.finish();
+            assert_eq!(out.output.trades.len(), 1);
+            let t = &out.output.trades[0];
+            let c = t.costs.expect("desglose presente en operaciones nuevas");
+            assert!((c.gross_profit - 30.00).abs() < 1e-6, "bruto {}", c.gross_profit);
+            assert!((c.spread - 2.00).abs() < 1e-6, "spread {}", c.spread);
+            assert!((c.slippage - 1.00).abs() < 1e-6, "slippage {}", c.slippage);
+            assert!((c.commission - 0.70).abs() < 1e-6, "comisión {}", c.commission);
+            assert!((c.swap - 0.50).abs() < 1e-6, "swap {}", c.swap);
+            assert!((t.profit - (c.gross_profit - c.total())).abs() < 1e-6);
+            assert!((t.profit - 25.80).abs() < 1e-6, "neto {}", t.profit);
+            assert!((out.output.metrics.total_costs.unwrap() - 4.20).abs() < 1e-6);
+        }
     }
 
     #[test]

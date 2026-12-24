@@ -16,8 +16,11 @@
 //!   cerrar la barra, así que actúa desde la barra siguiente.
 //! - P&L = signo × (salida - entrada) × unidades × lotes, menos comisión y
 //!   swap de la dirección (swap_long o swap_short) por noche.
+//! - Cada operación lleva su desglose de costes (R1.2, ver TradeCosts):
+//!   bruto a precio de referencia menos spread, slippage, comisión y swap
+//!   da exactamente el neto de siempre.
 
-use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade};
+use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade, TradeCosts};
 use super::metrics;
 use super::rule::{evaluate_rule, ExitManagement, Rule};
 use super::rules::{Signal, Template};
@@ -118,6 +121,10 @@ pub fn run_signals_range(
 
     let mut pos: Option<Direction> = None;
     let mut entry_price = 0.0f64;
+    // R1.2: precio de referencia de entrada (apertura sin costes) y medio
+    // spread pagado al entrar, para el desglose de la operación.
+    let mut entry_ref_price = 0.0f64;
+    let mut entry_spread = 0.0f64;
     let mut entry_time = 0i64;
     let mut entry_idx = 0usize;
     let mut stop = 0.0f64;
@@ -127,23 +134,38 @@ pub fn run_signals_range(
     let mut mae_px = 0.0f64;
     let mut mfe_px = 0.0f64;
 
-    // Cierra la posición vigente y registra la operación.
+    // Cierra la posición vigente y registra la operación, con su desglose
+    // de costes (R1.2): precio de referencia de salida sin costes y medio
+    // spread / slippage pagados al salir. El neto no cambia: es el mismo
+    // cálculo de siempre, y bruto - costes itemizados da ese neto.
     macro_rules! cerrar {
-        ($px:expr, $motivo:expr, $b:expr, $i:expr) => {{
+        ($px:expr, $ref_px:expr, $spread_out:expr, $slip_out:expr, $motivo:expr, $b:expr, $i:expr) => {{
             let dir = pos.expect("cerrar sin posición");
             let signo = dir.sign();
             let px: f64 = $px;
+            let ref_px: f64 = $ref_px;
+            let spread_out: f64 = $spread_out;
+            let slip_out: f64 = $slip_out;
             let b: Bar = $b;
-            let mut profit = signo * (px - entry_price) * unit_value
-                - cfg.commission_per_lot * cfg.fixed_lots;
+            let commission = cfg.commission_per_lot * cfg.fixed_lots;
             let noches = (b.time.div_euclid(86_400) - entry_time.div_euclid(86_400)).max(0);
-            if noches > 0 {
-                let swap = match dir {
+            let swap = if noches > 0 {
+                let tarifa = match dir {
                     Direction::Long => cfg.swap_long,
                     Direction::Short => cfg.swap_short,
                 };
-                profit -= swap * noches as f64 * cfg.fixed_lots;
-            }
+                tarifa * noches as f64 * cfg.fixed_lots
+            } else {
+                0.0
+            };
+            let profit = signo * (px - entry_price) * unit_value - commission - swap;
+            let costs = TradeCosts {
+                gross_profit: signo * (ref_px - entry_ref_price) * unit_value,
+                spread: (entry_spread + spread_out) * unit_value,
+                slippage: (slip_price + slip_out) * unit_value,
+                commission,
+                swap,
+            };
             out.trades.push(Trade {
                 direction: dir,
                 open_time: entry_time,
@@ -153,6 +175,7 @@ pub fn run_signals_range(
                 close_time_ms: b.time * 1000,
                 close_price: px,
                 profit,
+                costs: Some(costs),
                 bars: ($i - entry_idx) as u32,
                 stop_loss: Some(stop_inicial),
                 take_profit: if cfg.tp_atr_mult > 0.0 { Some(take) } else { None },
@@ -174,7 +197,7 @@ pub fn run_signals_range(
             if sig == Signal::exit(dir) {
                 let signo = dir.sign();
                 let spread_out = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
-                cerrar!(b.open - signo * (spread_out + slip_price), ExitReason::Signal, b, i);
+                cerrar!(b.open - signo * (spread_out + slip_price), b.open, spread_out, slip_price, ExitReason::Signal, b, i);
             }
         }
 
@@ -194,6 +217,8 @@ pub fn run_signals_range(
                 let dist_sl = if a.is_nan() { 30.0 * cfg.pip_size } else { a * cfg.sl_atr_mult };
                 pos = Some(dir);
                 entry_price = px;
+                entry_ref_price = b.open;
+                entry_spread = spread_in;
                 entry_time = b.time;
                 entry_idx = i;
                 mae_px = 0.0;
@@ -237,9 +262,9 @@ pub fn run_signals_range(
                 } else {
                     ExitReason::StopLoss
                 };
-                cerrar!(stop - signo * slip_price, motivo, b, i);
+                cerrar!(stop - signo * slip_price, stop, 0.0, slip_price, motivo, b, i);
             } else if toca_take {
-                cerrar!(take - signo * slip_price, ExitReason::TakeProfit, b, i);
+                cerrar!(take - signo * slip_price, take, 0.0, slip_price, ExitReason::TakeProfit, b, i);
             } else if trailing_dist > 0.0 {
                 stop = match dir {
                     Direction::Long => stop.max(b.high - trailing_dist),
@@ -254,7 +279,7 @@ pub fn run_signals_range(
         let b = bars[end - 1];
         let signo = dir.sign();
         let spread_out = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
-        cerrar!(b.close - signo * (spread_out + slip_price), ExitReason::EndOfData, b, end - 1);
+        cerrar!(b.close - signo * (spread_out + slip_price), b.close, spread_out, slip_price, ExitReason::EndOfData, b, end - 1);
     }
 
     let completa = metrics::equity_series(&out.trades, cfg.initial_balance, usize::MAX);
@@ -640,12 +665,48 @@ mod tests {
     }
 
     #[test]
+    fn desglose_de_costes_en_barras_compra_y_venta() {
+        // R1.2: neto = bruto - (spread + slippage + comisión + swap).
+        // Precio plano 1,1000, salida por señal 30 barras después (una noche):
+        // bruto a precio de referencia = 0. Spread: medio a la entrada y
+        // medio a la salida = 2 pips × 10 000 = 2,00. Slippage: 0,5 + 0,5
+        // pips = 1,00. Comisión 7/lote × 0,1 = 0,70. Swap 5 × 1 × 0,1 = 0,50.
+        // Total 4,20 y neto -4,20 en compra y en venta (espejo).
+        for (dir, entrada, salida) in [
+            (Direction::Long, Signal::EnterLong, Signal::ExitLong),
+            (Direction::Short, Signal::EnterShort, Signal::ExitShort),
+        ] {
+            let mut cfg = cfg_h3();
+            cfg.commission_per_lot = 7.0;
+            cfg.swap_long = 5.0;
+            cfg.swap_short = 5.0;
+            let bars = barras_h3(&[]);
+            let out = corre_h3(&bars, &[(9, entrada), (39, salida)], &cfg);
+            assert_eq!(out.trades.len(), 1);
+            let t = &out.trades[0];
+            assert_eq!(t.direction, dir);
+            let c = t.costs.expect("desglose presente en operaciones nuevas");
+            assert!((c.gross_profit - 0.0).abs() < 1e-6, "bruto {}", c.gross_profit);
+            assert!((c.spread - 2.00).abs() < 1e-6, "spread {}", c.spread);
+            assert!((c.slippage - 1.00).abs() < 1e-6, "slippage {}", c.slippage);
+            assert!((c.commission - 0.70).abs() < 1e-6, "comisión {}", c.commission);
+            assert!((c.swap - 0.50).abs() < 1e-6, "swap {}", c.swap);
+            assert!((c.total() - 4.20).abs() < 1e-6, "total {}", c.total());
+            assert!((t.profit - (c.gross_profit - c.total())).abs() < 1e-6);
+            assert!((t.profit - (-4.20)).abs() < 1e-6, "neto {}", t.profit);
+            assert!((out.metrics.total_costs.unwrap() - 4.20).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn estrategia_antigua_sin_direccion_es_compra() {
         // JSON de operación anterior a H3, sin direction/stop/exitReason
         let t: Trade = serde_json::from_str(
             r#"{"openTime":1,"openPrice":1.1,"closeTime":2,"closePrice":1.2,"profit":10.0,"bars":3,"mae":0.0,"mfe":0.0}"#,
         ).unwrap();
         assert_eq!(t.direction, Direction::Long);
+        // R1.2: una operación antigua no tiene desglose; ausente, no cero.
+        assert!(t.costs.is_none());
         assert_eq!(Direction::from_saved(None), Direction::Long);
         assert_eq!(Direction::from_saved(Some("short")), Direction::Short);
         assert_eq!(Direction::default(), Direction::Long);

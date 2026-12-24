@@ -62,6 +62,37 @@ pub enum ExitReason {
     EndOfData,
 }
 
+/// Desglose de costes de una operación (R1.2), en dinero de cuenta.
+///
+/// Convención, en sencillo: el beneficio bruto se calcula a precio de
+/// referencia sin costes (en barras, la apertura/cierre o el nivel de
+/// stop/objetivo; en ticks, el precio medio bid/ask de los ticks de entrada
+/// y salida). Cada coste es lo que se pierde frente a ese bruto:
+/// - `spread`: medio spread a la entrada y medio a la salida (en barras, el
+///   spread modelado de cada ejecución a mercado; en stop/objetivo en
+///   barras no hay medio spread de salida porque se ejecuta al nivel; en
+///   ticks, medio spread real de cada tick de ejecución).
+/// - `slippage`: el deslizamiento aplicado en contra en cada ejecución.
+/// - `commission`: comisión por lote de la operación.
+/// - `swap`: swap por noche con signo: positivo cuesta, negativo es ingreso
+///   del broker y suma a favor.
+/// Siempre se cumple: neto = bruto - (spread + slippage + comisión + swap).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TradeCosts {
+    pub gross_profit: f64,
+    pub spread: f64,
+    pub slippage: f64,
+    pub commission: f64,
+    pub swap: f64,
+}
+
+impl TradeCosts {
+    pub fn total(&self) -> f64 {
+        self.spread + self.slippage + self.commission + self.swap
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Trade {
@@ -75,6 +106,9 @@ pub struct Trade {
     pub close_time_ms: i64,
     pub close_price: f64,
     pub profit: f64, // en dinero de cuenta, tras comisiones y spread
+    /// Desglose de costes (R1.2). None en operaciones antiguas guardadas
+    /// antes del desglose: no disponible, nunca un cero inventado.
+    pub costs: Option<TradeCosts>,
     pub bars: u32,
     /// Stop loss vigente al abrir (None en operaciones antiguas sin registrar).
     pub stop_loss: Option<f64>,
@@ -201,6 +235,9 @@ pub struct Metrics {
     pub sharpe_anual: f64,
     /// Sortino anualizado (misma base que `sharpe_anual`).
     pub sortino_anual: f64,
+    /// Costes totales de la corrida (R1.2): suma del desglose de sus
+    /// operaciones. None en corridas antiguas sin desglose guardado.
+    pub total_costs: Option<f64>,
 }
 
 impl Default for Metrics {
@@ -211,6 +248,7 @@ impl Default for Metrics {
             r_squared: 0.0, n_trades: 0, avg_trade: 0.0, wfe: 0.0,
             mae_pct: 0.0, mfe_pct: 0.0,
             sharpe_anual: 0.0, sortino_anual: 0.0,
+            total_costs: None,
         }
     }
 }

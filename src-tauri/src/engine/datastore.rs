@@ -194,6 +194,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("symbols", "spread_london", "real"),
         ("symbols", "spread_ny", "real"),
         ("backtest_runs", "oos_frac", "real"),
+        // R1.2: costes totales de la corrida; null en corridas anteriores
+        // al desglose (no disponible, no cero inventado)
+        ("backtest_runs", "total_costs", "real"),
         // H4: corridas sobre ticks distinguidas de las de barras; las
         // anteriores quedan en 'bars', que era el único motor
         ("backtest_runs", "mode", "text not null default 'bars' check (mode in ('bars','ticks'))"),

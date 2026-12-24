@@ -64,6 +64,20 @@ export interface Metrics {
   /** MAE/MFE medios en % del precio de entrada. */
   maePct?: number
   mfePct?: number
+  /** Costes totales de la corrida (R1.2); ausente/null en corridas antiguas. */
+  totalCosts?: number | null
+}
+
+/** Desglose de costes de una operación o de una corrida (R1.2).
+ *  Neto = bruto - (spread + slippage + comisión + swap). El swap lleva
+ *  signo: negativo es ingreso del broker. */
+export interface TradeCosts {
+  grossProfit: number
+  spread: number
+  slippage: number
+  commission: number
+  swap: number
+  total?: number
 }
 
 export interface BacktestRunRec {
@@ -112,8 +126,10 @@ export interface TickBacktestResult {
   dateToMs: number
   metrics: Metrics
   equity: number[]
-  trades: Array<Record<string, unknown>>
+  trades: Array<Record<string, unknown> & { costs?: TradeCosts | null }>
   tradesTruncadas: boolean
+  /** Desglose agregado de toda la corrida; null si no está disponible. */
+  costes: TradeCosts | null
   posicionAbierta: {
     direction: Direction
     openTimeMs: number

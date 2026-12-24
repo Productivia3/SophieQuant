@@ -81,6 +81,7 @@ create table if not exists backtest_runs (
   net_profit real, gross_profit real, profit_factor real, win_rate real,
   max_dd real, rdd real, sharpe real, sortino real, z_score real, r_squared real,
   n_trades integer, avg_trade real, wfe real,
+  total_costs real,
   equity jsonb,
   oos_frac real,
   mode text not null default 'bars' check (mode in ('bars','ticks')),

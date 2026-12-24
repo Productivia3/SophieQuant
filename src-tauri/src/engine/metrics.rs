@@ -54,6 +54,13 @@ pub fn sharpe_annualized(trades: &[Trade], initial: f64) -> (f64, f64) {
 pub fn compute(trades: &[Trade], equity: &[f64], initial: f64) -> Metrics {
     let mut m = Metrics::default();
     m.n_trades = trades.len() as u32;
+    // R1.2: total de costes solo si todas las operaciones traen desglose;
+    // con operaciones antiguas mezcladas sería una cifra inventada.
+    m.total_costs = if trades.iter().all(|t| t.costs.is_some()) {
+        Some(trades.iter().filter_map(|t| t.costs).map(|c| c.total()).sum())
+    } else {
+        None
+    };
     if trades.is_empty() { return m }
 
     let profits: Vec<f64> = trades.iter().map(|t| t.profit).collect();

@@ -1,7 +1,8 @@
 # SophieQuant
 
-**Plataforma de escritorio para generar y validar estrategias de trading algorítmico.**
+**Herramienta personal de escritorio para generar y validar estrategias de trading algorítmico.**
 Motor propio en Rust, interfaz en español, todo local: tus datos no salen de tu equipo.
+De momento solo Windows (decisión D3) y exportación solo a MetaTrader 5.
 
 [**Guía de usuario en español**](./GUIA_DE_USUARIO.md) — instrucciones paso a paso
 para importar datos, generar y revisar estrategias y exportar a MetaTrader, sin
@@ -18,51 +19,62 @@ mágico.
 
 | Módulo | Qué resuelve |
 | --- | --- |
-| **Constructor** | Genera estrategias con un algoritmo genético determinista, filtrando por **cualquier métrica** del motor y ordenando por **score de robustez**, no por beneficio. |
+| **Constructor** | Genera estrategias de compra y de venta con un algoritmo genético determinista. Explora un catálogo amplio (8 indicadores y 11 patrones de velas), pero cada estrategia combina **como máximo 3 condiciones de entrada** para controlar el overfitting. Filtra por **cualquier métrica** del motor y ordena por **score de robustez**, no por beneficio. |
 | **Banco de estrategias** | Todas las estrategias que pasan los filtros, con sus métricas y su score de robustez. |
 | **Retesteo** | Comprueba una estrategia en otro símbolo o temporalidad, y en 1, 3 o 5 ventanas out-of-sample: la primera prueba de si sobrevive fuera de donde nació. |
 | **Refinador** | Genera variantes de la regla (stop, objetivo, parámetros) y conserva la mejor. |
 | **Optimizador** | Búsqueda en rejilla simple y walk-forward, con descuento out-of-sample. |
 | **Matriz walk-forward** | Mapa de calor de eficiencia out-of-sample por combinación de parámetros. |
-| **Monte Carlo** | Las 9 pruebas estándar (reordenar, saltar, aleatorizar parámetros, variantes de dirección, interpolación OHLC, reconstruir retornos, drawdown, duplicar, omitir periodos). |
-| **SPP** | Permutación de las piezas de la estrategia: mide cuánto depende el resultado de una sola decisión. |
+| **Monte Carlo** | Seis pruebas con semilla fija sobre el tramo de entrenamiento; sin operaciones suficientes no hay PASS, hay «sin evidencia suficiente». |
+| **SPP** | Perturba los parámetros de la regla (incluidos stop, objetivo y trailing) y mide si el resultado aguanta o dependía de un ajuste exacto. |
 | **Perfil de optimización** | Curva net–parámetro: meseta (robusta) o pico (frágil). |
 | **Cartera** | Agrupa estrategias, mide correlación, pondera por cuatro modelos y **sugiere qué meter** (explicando cada descarte). |
 | **Laboratorio** | Métricas avanzadas, Monte Carlo de cartera y simulación de gestión de capital. |
-| **Editor sin código** | Edita la regla (3 plantillas que el motor ejecuta de verdad) y **recalcula la corrida**. |
+| **Editor sin código** | Edita las condiciones de entrada (máximo 3, con contador visible) y la gestión de salida, y **recalcula la corrida** invalidando los veredictos anteriores. |
 | **Análisis personalizado** | Ejecuta **tu** script de Python sobre la estrategia y sus barras, con un contrato versionado y salida validada. |
-| **Exportar código** | Genera un EA real para MetaTrader 5 (MQL5). |
+| **Datos y ticks MT5** | Importa velas CSV y ticks exportados de MT5. Los ticks se guardan localmente en un formato compacto propio, con informe de calidad (huecos, duplicados, spreads) sin tocar el fichero original. |
+| **Probar sobre ticks** | Repite el backtest viendo el precio tick a tick con bid/ask reales, y compara el resultado con el de velas. Cada operación lleva su desglose de costes: spread, slippage, comisión y swap. |
+| **Exportar código** | Genera un EA para MetaTrader 5 (MQL5) con número mágico propio, lotaje fijo o por riesgo con límites del broker y rechazos visibles. La equivalencia con el motor aún debe contrastarse con el reporte de Strategy Tester. |
 
-### Las tres ideas que la differentiating
+### Las tres ideas que la diferencian
 
 1. **El score de robustez es explicable.** Gana la estrategia que aguanta, no la
    que más gana. Los pesos están a la vista: 35 % eficiencia walk-forward, 30 %
    supervivencia Monte Carlo, 20 % estabilidad SPP, 15 % forma del perfil.
-2. **Los veredictos se ven con su número.** Una tarjeta por estrategia con
-   walk-forward, Monte Carlo, SPP y perfil, cada uno con su umbral (`PASSED`,
-   `AVISO`, `FAILED`). Nada de «caja negra».
-3. **La zona out-of-sample está marcada.** El corte es el mismo que usa la
-   comprobación walk-forward y lo calcula el motor, no una aproximación visual.
+2. **Los veredictos se ven con su número.** Cinco puertas explicables
+   (walk-forward, Monte Carlo, SPP, perfil y tramo final) con sus cifras y
+   motivos en español llano. Sin evidencia suficiente no hay PASS.
+3. **Los datos se parten sin trampas.** Entrenamiento 50 %, validación 30 % y
+   un tramo final intocable del 20 % que no se usa para elegir estrategias.
+   La ficha avisa además de cuántas estrategias se probaron para encontrar
+   la que estás mirando.
 
 ---
 
 ## Estado
 
-Medido con `parity.py` sobre 51 funcionalidades comparables con el producto de
-referencia:
+El trabajo vive en la rama `dev`, con CI en GitHub Actions (build de interfaz,
+Playwright y tests de Rust en cada subida). Paridad medida con `parity.py`
+sobre 51 funcionalidades comparables con el producto de referencia:
 
 | Métrica | Valor |
 | --- | --- |
 | Paridad de funcionalidades | **65,8 / 100** (68,8 dentro del alcance definido) |
 | Must-haves completos | **10 de 20** |
-| Tests Rust | **74 / 74** |
-| Tests end-to-end + accesibilidad (axe) | **106 / 106** |
-| `cargo audit` | **0 vulnerabilidades** |
+| Tests Rust | **161 / 161** (2026-12-24) |
+| Tests end-to-end + accesibilidad (axe) | **120 / 120** (2026-12-24) |
 
-Lo que **no** está: más tipos de entrada/salida, más indicadores (MACD, CCI),
-patrones de velas, bloques personalizados, backtest a nivel de tick, ejecución
-multi-símbolo, modelos de ponderación de cartera y gestión de salidas
-escalonada (ATM). El detalle está en `replica/parity.md`.
+Ya están el motor compra/venta, el backtest sobre ticks, las reglas con
+máximo 3 condiciones y la robustez sin falsos PASS. Lo que **no** está
+todavía: el contraste de paridad contra un reporte real de Strategy Tester de
+MT5 (sin él no se afirma equivalencia), la validación en cuenta Demo (al
+final, mínimo 8 semanas y 50 operaciones por estrategia), el lotaje por
+riesgo dentro del motor (el EA exportado sí lo lleva) y la calibración de
+umbrales con datos reales. El detalle está en `ROADMAP_FINAL.md` y
+`replica/acceptance-matrix.md`.
+
+Nada de esto garantiza rentabilidad: una estrategia que pasa las pruebas solo
+ha demostrado que no se cayó en las pruebas que le hicimos.
 
 ---
 
@@ -70,8 +82,9 @@ escalonada (ATM). El detalle está en `replica/parity.md`.
 
 - **Node.js 18+** y **npm**
 - **Rust estable** (para el motor y el empaquetado)
-- Windows 10/11 · macOS · Linux (el código es multiplataforma; el binario de esta
-  entrega se compila y prueba en Windows)
+- **Windows 10/11** (única plataforma de momento, decisión D3). El CI compila
+  y pasa los tests en un entorno de integración, pero eso no convierte otros
+  sistemas en plataforma soportada.
 
 ## Puesta en marcha
 
@@ -117,8 +130,8 @@ Tambien hay instalador MSI generado en
 ## Tests
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml     # motor (40 tests)
-npx playwright test                                 # interfaz (88 tests)
+cargo test --manifest-path src-tauri/Cargo.toml     # motor Rust
+npx playwright test                                 # interfaz + accesibilidad
 python .claude/skills/replica-design/contrast.py replica/design/tokens.json   # contraste AA
 ```
 
@@ -129,13 +142,10 @@ python .claude/skills/replica-design/contrast.py replica/design/tokens.json   # 
 - La base de datos y los datasets viven en la carpeta de datos local de la
   aplicación (`%APPDATA%\com.sophiequant.app` en Windows; configurable en
   Ajustes).
-- `cargo audit --deny warnings` da **0 vulnerabilidades** sobre 437
-  dependencias. Los dos avisos informativos aceptados (`glib`,
-  `proc-macro-error`) vienen solo del stack GTK/Linux de Tauri y no se compilan
-  en la entrega de Windows; están documentados en `src-tauri/audit.toml`.
-- Exportar código genera un EA **real** para MetaTrader 5, en MQL5, y solo
-  esa plataforma (no se anuncian las que no hay generador). MT4 quedó
-  retirado por la decisión D4 (2026-12-23).
+- Los avisos informativos aceptados de dependencias están documentados en
+  `src-tauri/audit.toml`.
+- Exportar código genera un EA para MetaTrader 5, en MQL5, y solo esa
+  plataforma (no se anuncian las que no hay generador).
 
 ---
 
@@ -149,8 +159,9 @@ src/                    interfaz (React + TypeScript + Tailwind)
                         veredictos, gráfico de equity)
   pages/                una pantalla por módulo
 src-tauri/              motor en Rust
-  src/engine/           backtest, métricas, indicadores, reglas, generador
-                        genético, robustez, veredictos, datastore
+  src/engine/           backtest en barras y ticks, métricas, indicadores,
+                        reglas (máximo 3 condiciones), generador genético,
+                        robustez, veredictos, datastore e importador de ticks
   src/commands.rs       comandos Tauri (la API del motor)
   src/export.rs         generador de código MQL5
   schema.sql            esquema SQLite (13 tablas + migraciones)
@@ -194,9 +205,8 @@ recursos gráficos del producto de referencia. Los nombres de las funcionalidade
 son descriptivos del dominio; la identidad (SophieQuant, paleta «Noche Violeta»,
 icono) es propia. Único trabajo derivado: los datos de mercado que tú importas.
 
-Si algún día se publica, hay dos decisiones pendientes: la licencia del
-repositorio y el aviso legal de exención de responsabilidad (el producto trata
-de rentabilidades).
+Es una herramienta personal (decisión D7): no es un producto publicable ni
+ofrece garantías de rentabilidad.
 
 ---
 

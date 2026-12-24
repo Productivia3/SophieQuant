@@ -120,7 +120,7 @@ pub fn stored_metrics(db: &Connection, strategy_id: i64) -> Option<Metrics> {
     let m: Option<Metrics> = db
         .query_row(
             "select net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd,
-                    sharpe, sortino, z_score, r_squared, n_trades, avg_trade
+                    sharpe, sortino, z_score, r_squared, n_trades, avg_trade, total_costs
              from backtest_runs where strategy_id = ?1 and mode = 'bars' order by id desc limit 1",
             q![strategy_id],
             |r| {
@@ -140,6 +140,7 @@ pub fn stored_metrics(db: &Connection, strategy_id: i64) -> Option<Metrics> {
                     wfe: 0.0,
                                 mae_pct: 0.0, mfe_pct: 0.0,
                                 sharpe_anual: 0.0, sortino_anual: 0.0,
+                    total_costs: r.get::<_, Option<f64>>(12)?,
             })
             },
         )
@@ -796,9 +797,11 @@ pub fn save_logic_rule(
     db.execute(
         "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, build_id,
            net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
-           sortino, z_score, r_squared, n_trades, avg_trade, wfe, equity, oos_frac, status)
+           sortino, z_score, r_squared, n_trades, avg_trade, wfe, total_costs,
+           equity, oos_frac, status)
          values (?1, ?2, ?3, null,
-           ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 'done')",
+           ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+           ?19, 'done')",
         rusqlite::params![
             strategy_id,
             data_file_id,
@@ -807,6 +810,7 @@ pub fn save_logic_rule(
             out.metrics.win_rate, out.metrics.max_dd, out.metrics.rdd, out.metrics.sharpe,
             out.metrics.sortino, out.metrics.z_score, out.metrics.r_squared,
             out.metrics.n_trades as i64, out.metrics.avg_trade, 0.0,
+            out.metrics.total_costs,
             serde_json::to_string(&out.equity).unwrap_or_default(),
             oos_frac,
         ],
@@ -1680,6 +1684,7 @@ mod tests {
                 close_time_ms: 1000,
                 close_price: 1.0,
                 profit,
+                costs: None,
                 bars: 1,
                 mae: 0.0,
                 mfe: 0.0,

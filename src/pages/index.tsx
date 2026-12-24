@@ -822,6 +822,10 @@ export function S05Strategy() {
           </section>
           <StatRow>
             <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} />
+            {m?.totalCosts != null && (
+              <StatCard label="Costes totales" value={m.totalCosts} unit="USD"
+                hint="Spread, slippage, comisión y swap de la corrida" />
+            )}
             <StatCard label="Profit factor" value={m?.profitFactor ?? 0} tone={(m?.profitFactor ?? 0) >= 1.3 ? 'pass' : 'fail'} />
             <StatCard label="Tasa de acierto" value={(m?.winRate ?? 0) * 100} unit="%" />
             <StatCard label="Max DD" value={m?.maxDD ?? 0} unit="%" tone="fail" />
@@ -877,6 +881,14 @@ export function S05Strategy() {
                     <b className="text-text">{fmtMoney(tickResult.metrics.netProfit)}</b></span>
                   <span>Operaciones <b className="text-text">{tickResult.metrics.nTrades}</b></span>
                   <span>Max DD <b className="text-text">{fmtNum(tickResult.metrics.maxDD, 1)} %</b></span>
+                  {tickResult.costes && (
+                    <span>Costes totales <b className="text-text">{fmtMoney(tickResult.costes.total ?? 0)}</b>
+                      {' '}(spread {fmtMoney(tickResult.costes.spread)} · slippage{' '}
+                      {fmtMoney(tickResult.costes.slippage)} · comisión{' '}
+                      {fmtMoney(tickResult.costes.commission)} · swap{' '}
+                      {fmtMoney(tickResult.costes.swap)}; bruto{' '}
+                      {fmtMoney(tickResult.costes.grossProfit)})</span>
+                  )}
                   <span>Ticks recorridos{' '}
                     <b className="text-text">{tickResult.nTicks.toLocaleString('es-ES')}</b></span>
                   {tickResult.posicionAbierta && (
