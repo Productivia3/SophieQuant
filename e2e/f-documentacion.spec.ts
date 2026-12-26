@@ -101,10 +101,30 @@ test.describe('Simple por defecto', () => {
     await expect(page.getByRole('button', { name: /generar estrategias/i })).toBeEnabled()
     await expect(page.getByLabel('Condición semilla', { exact: true })).toBeHidden()
     await expect(page.getByLabel(/exigir robustez estricta/i)).toBeHidden()
+    await expect(page.getByLabel('Semilla de búsqueda', { exact: true })).toBeHidden()
+    await expect(page.getByLabel('Cobertura equilibrada', { exact: true })).toBeHidden()
     await page.getByText('Opciones avanzadas').click()
     // valores por defecto intactos tras el desplegable
     await expect(page.getByLabel(/exigir robustez estricta/i)).toBeChecked()
     await expect(page.getByLabel('Estrategias objetivo')).toHaveValue('100')
+    // semilla visible y editable; cobertura equilibrada activada de serie
+    await expect(page.getByLabel('Semilla de búsqueda', { exact: true })).toHaveValue('1000')
+    await page.getByLabel('Semilla de búsqueda', { exact: true }).fill('42')
+    await expect(page.getByLabel('Semilla de búsqueda', { exact: true })).toHaveValue('42')
+    await expect(page.getByLabel('Cobertura equilibrada', { exact: true })).toBeChecked()
+    // ayuda discreta de la semilla, con ver más a Documentación
+    await page.getByRole('button', { name: /qué es semilla de búsqueda/i }).click()
+    await expect(page.getByRole('note')).toContainText(/misma semilla/i)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('note')).toHaveCount(0)
+  })
+
+  test('Documentación explica la semilla de búsqueda y la cobertura equilibrada', async ({ page }) => {
+    await page.goto('/#/docs')
+    await page.getByLabel(/buscar en el glosario/i).fill('semilla de búsqueda')
+    await expect(page.getByRole('term').filter({ hasText: 'Semilla de búsqueda' })).toBeVisible()
+    await page.getByLabel(/buscar en el glosario/i).fill('cobertura equilibrada')
+    await expect(page.getByRole('term').filter({ hasText: 'Cobertura equilibrada' })).toBeVisible()
   })
 
   test('Ficha: un solo Sharpe a primera vista y lo avanzado tras Avanzado', async ({ page }) => {

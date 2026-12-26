@@ -34,17 +34,29 @@ pub fn run_rule(
     rule: &Rule,
     cfg: &EngineCfg,
 ) -> Result<BacktestOutput, String> {
+    let atr_vals = super::indicators::atr(bars, 14);
+    run_rule_with_atr(bars, rule, cfg, &atr_vals)
+}
+
+/// Igual que `run_rule` reutilizando un ATR ya calculado sobre las mismas
+/// velas (R3.9): en una búsqueda el ATR es idéntico para todas las
+/// candidatas, así que se calcula una vez por tanda. Resultado idéntico.
+pub fn run_rule_with_atr(
+    bars: &[Bar],
+    rule: &Rule,
+    cfg: &EngineCfg,
+    atr_vals: &[f64],
+) -> Result<BacktestOutput, String> {
     rule.validate()?;
     if bars.len() < 50 {
         return Ok(BacktestOutput::default());
     }
     let signals = evaluate_rule(rule, bars)?;
-    let atr_vals = super::indicators::atr(bars, 14);
     let mut cfg = cfg.clone();
     cfg.sl_atr_mult = rule.exit.sl_atr_mult;
     cfg.tp_atr_mult = rule.exit.tp_atr_mult;
     cfg.trailing_atr_mult = rule.exit.trailing_atr_mult;
-    Ok(run_signals(bars, &signals, &atr_vals, &cfg))
+    Ok(run_signals(bars, &signals, atr_vals, &cfg))
 }
 
 /// Backtest de una plantilla histórica en su dirección (compra o venta).

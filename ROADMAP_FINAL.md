@@ -252,9 +252,30 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   encierro), muta añadiendo/quitando/cambiando condiciones sin salir de
   1..3, mantiene el mínimo de operaciones configurable y prefiere menos
   condiciones a igualdad de resultado. Ficha con contador «N de 3» y editor
-  que bloquea la cuarta. Pendiente de H5: R3.6 matriz método × dirección ×
-  timeframe, R3.8 semilla/diagnóstico en UI, R3.9 escalado en Windows y la
-  prueba manual en Windows/MetaEditor.
+  que bloquea la cuarta.
+  Avance 2026-12-26 (detalles menores de H5, sin reordenar el plan):
+  R3.6, cobertura equilibrada por defecto en la exploración (celdas método
+  elegido/libre × compra/venta, 6 por celda en la población inicial y 3
+  por celda en cada tanda de exploración; desactivable para reproducir la
+  asignación histórica) y matriz automatizada 3 métodos × compra/venta ×
+  7 timeframes × 2 especificaciones de símbolo sin ramas por par.
+  R3.8, semilla de búsqueda visible y editable tras «Opciones avanzadas»
+  (de serie 1000, la histórica; misma semilla + mismos datos/configuración
+  = mismas candidatas, testeado), presupuesto que manda (la última tanda
+  se recorta; total evaluado = presupuesto) y diagnóstico en sencillo al
+  terminar: probadas/pasaron/guardadas, cobertura y descartes por
+  categoría, explicando que cero guardadas no es un fallo.
+  R3.9, benchmark reproducible con datos sintéticos
+  (`cargo test --release benchmark_escalado_r39 -- --ignored --nocapture`,
+  Linux, CPU compartida): 43.000 velas y presupuesto 480 en ~1,5–1,7 s
+  (~300 candidatas/s), presupuesto 1920 en ~6,4 s, robustez estricta
+  sobre 43.000 velas en ~1,8–1,9 s y RSS máximo ~35 MB en todo el
+  benchmark; el coste crece de forma aproximadamente lineal con
+  velas × candidatas. Optimización segura: ATR compartido por tanda y
+  conteo de descartes sin JSON, con test de resultados idénticos
+  (~10–25 % más rápido en las mediciones). Pendiente de H5: escalado y
+  prueba manual en Windows/MetaEditor y el presupuesto D8 con mediciones
+  en su máquina; sin prometer rendimiento nativo desde Linux.
 - **H6:** R4.1 separación IS/OOS/holdout; R4.6 invalidación; R4.3 Monte
   Carlo no tautológico; R4.2 fórmulas reproducibles sobre ticks; R4.4 gates
   explicables; R4.5 ranking transparente que no bloquea la exportación.

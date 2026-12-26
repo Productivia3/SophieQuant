@@ -64,6 +64,18 @@ export const glossary: GlossaryTerm[] = [
     example: 'Con semilla «cruce de medias», parte de las candidatas parten de ahí y el resto prueba otras combinaciones.',
   },
   {
+    id: 'semilla-busqueda', term: 'Semilla de búsqueda',
+    short: 'El número del que parte el azar de la generación. Con la misma semilla, los mismos datos y la misma configuración, la búsqueda prueba exactamente las mismas candidatas.',
+    example: 'Si una generación con semilla 1000 no guarda ninguna, repetirla tal cual dará lo mismo; cambiar la semilla a 1001 explora candidatas distintas.',
+    good: 'No hay semilla buena ni mala: sirve para repetir una búsqueda o para explorar otra tanda sin cambiar nada más.',
+  },
+  {
+    id: 'cobertura-equilibrada', term: 'Cobertura equilibrada',
+    short: 'La exploración reparte las candidatas por igual entre método elegido y exploración libre, y entre compra y venta, en vez de dejarlo al azar.',
+    example: 'De cada 24 candidatas nuevas, 6 parten del método elegido en compra, 6 en venta, 6 exploran libre en compra y 6 en venta.',
+    good: 'Déjala activada salvo que quieras reproducir una búsqueda antigua tal cual.',
+  },
+  {
     id: 'oos', term: 'OOS (fuera de muestra)',
     short: 'Datos que la estrategia no vio mientras se buscaba. Sirven para comprobar si funciona también fuera del examen que estudió.',
     example: 'Se busca con 2020–2023 y se comprueba en 2024: ese tramo es OOS.',

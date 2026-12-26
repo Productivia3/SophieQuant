@@ -113,6 +113,14 @@ pub fn passes(m: &Metrics, filters: &[MetricFilter], min_trades: u32) -> bool {
     true
 }
 
+/// ¿Cumple esta métrica este filtro? Sin asignar JSON: es la versión
+/// barata para contar descartes dentro de la búsqueda (R3.9).
+pub fn filter_ok(m: &Metrics, f: &MetricFilter) -> bool {
+    metric_value(m, &f.metric)
+        .map(|v| compare(v, &f.op, f.value))
+        .unwrap_or(false)
+}
+
 /// Resultado del filtro para una estrategia concreta (para explicar en la UI).
 pub fn filter_report(m: &Metrics, filters: &[MetricFilter]) -> Vec<Value> {
     filters

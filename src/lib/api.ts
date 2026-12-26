@@ -287,6 +287,8 @@ export const api = {
     porRobustez?: boolean
     monteCarlo?: boolean
     nIterations?: number
+    seed?: number
+    coberturaMatriz?: boolean
   }): Promise<number> {
     const r = await real<number>('start_build', {
       config: {
@@ -303,6 +305,8 @@ export const api = {
         porRobustez: cfg.porRobustez ?? true,
         monteCarlo: cfg.monteCarlo ?? true,
         nIterations: cfg.nIterations ?? 4000,
+        seed: cfg.seed ?? 1000,
+        coberturaMatriz: cfg.coberturaMatriz ?? true,
       },
     })
     if (r != null) return r
@@ -327,9 +331,10 @@ export const api = {
         }
         b.status = b.nPassed >= cfg.nTarget ? 'done' : 'done'
         b.finishedAt = Date.now()
+        const diagnostico = `Diagnóstico: semilla ${cfg.seed ?? 1000}; en el navegador esto es una simulación con datos de ejemplo. En la aplicación de escritorio se muestra cuántas candidatas se probaron, cuántas pasaron los filtros, cuántas quedaron guardadas y qué bloqueó a las demás.`
         b.resultSummary = b.nPassed >= cfg.nTarget
-          ? `Objetivo alcanzado: ${b.nPassed}/${cfg.nTarget} estrategias.`
-          : `No se alcanzó el objetivo de ${cfg.nTarget} estrategias: solo ${b.nPassed} superaron todos los criterios. En la aplicación de escritorio se muestra el desglose de filtros y robustez.`
+          ? `${diagnostico}\nObjetivo alcanzado: ${b.nPassed}/${cfg.nTarget} estrategias.`
+          : `${diagnostico}\nNo se alcanzó el objetivo de ${cfg.nTarget} estrategias: solo ${b.nPassed} superaron todos los criterios.`
         emit({ buildId: id, level: 'info', ts: Date.now(), message: `build completado — ${b.nPassed} estrategias pasaron los filtros`, progress: 1 })
       } catch (err) {
         b.status = 'error'

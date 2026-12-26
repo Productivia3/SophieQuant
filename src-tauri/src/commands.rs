@@ -894,6 +894,7 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
                        "candidatosEvaluados": outcome.candidatos_evaluados,
                        "pasaronFiltros": outcome.pasaron_filtros,
+                       "diagnostico": outcome.diagnostico,
                        "fingerprint": crate::engine::verdicts::fingerprint(
                            &ops::StrategyCore::from_rule(0, s.name.clone(), s.rule.clone(), bars.clone()),
                            &engine_cfg, Some(data_file_id)),

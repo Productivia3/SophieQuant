@@ -34,6 +34,15 @@ pub struct BuildConfig {
     pub por_robustez: bool,
     pub monte_carlo: bool,
     pub n_iterations: u32,  // presupuesto de backtests
+    /// Semilla de la búsqueda (R3.8): misma semilla + mismos datos y
+    /// configuración = mismas candidatas. El valor de serie (1000) es el
+    /// que usaba la búsqueda histórica antes de hacerla visible.
+    pub seed: u64,
+    /// Cobertura equilibrada (R3.6): la población inicial y la exploración
+    /// rotan por las celdas método elegido/libre × compra/venta en vez de
+    /// correlacionar método y dirección. Nuevo defecto seguro desde
+    /// 2026-12-26; desactivarlo reproduce la asignación histórica.
+    pub cobertura_matriz: bool,
 }
 
 impl Default for BuildConfig {
@@ -49,6 +58,8 @@ impl Default for BuildConfig {
             min_trades: 20,
             por_robustez: true,
             monte_carlo: true, n_iterations: 4000,
+            seed: 1000,
+            cobertura_matriz: true,
         }
     }
 }
@@ -70,6 +81,43 @@ pub struct BuildOutcome {
     /// Para el aviso de comparaciones múltiples: cuántas se probaron.
     pub candidatos_evaluados: u32,
     pub pasaron_filtros: u32,
+    /// Diagnóstico de la corrida (R3.8): semilla, presupuesto, cobertura
+    /// de la matriz y descartes por categoría, en cifras.
+    pub diagnostico: BuildDiagnostic,
+}
+
+/// Una categoría de descarte con su recuento. Las categorías pueden
+/// solaparse: una candidata puede incumplir varios criterios a la vez.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Descarte {
+    pub categoria: String,
+    pub cantidad: u32,
+}
+
+/// Diagnóstico reproducible de una generación (R3.8). El total evaluado
+/// nunca supera el presupuesto: la última tanda se recorta a lo que queda.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildDiagnostic {
+    pub semilla: u64,
+    pub cobertura_matriz: bool,
+    /// Presupuesto de candidatas configurado.
+    pub presupuesto: u32,
+    /// Tandas (generaciones) evaluadas.
+    pub tandas: u32,
+    pub candidatos_evaluados: u32,
+    pub pasaron_filtros: u32,
+    /// Finalistas que entraron en la robustez estricta (0 si no aplica).
+    pub finalistas_robustez: u32,
+    pub calificadas_robustez: u32,
+    /// Estrategias que quedan guardadas al final de la corrida.
+    pub guardadas: u32,
+    /// Celdas de la matriz en la población inicial + exploración:
+    /// [método elegido compra, método elegido venta, libre compra,
+    /// libre venta]. Las mutaciones heredan de su madre y no cuentan aquí.
+    pub celdas_matriz: [u32; 4],
+    pub descartes: Vec<Descarte>,
 }
 
 fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f64, f64) {
@@ -114,6 +162,68 @@ fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f6
 /// La población inicial explora compra y venta por igual (mitad y mitad).
 fn direction_seed(i: usize) -> Direction {
     if i % 2 == 0 { Direction::Long } else { Direction::Short }
+}
+
+/// Celda de la matriz de cobertura (R3.6) para la candidata de exploración
+/// número `i`: rota método elegido/libre × compra/venta, de modo que cada
+/// celda recibe el mismo número de candidatas y método y dirección no
+/// quedan correlacionados (antes el método elegido solo salía en compra
+/// y la exploración libre solo en venta). Devuelve dirección, plantilla
+/// orientativa (None = exploración libre) e índice de celda 0..4.
+/// Sin método elegido, las celdas 0 y 1 también exploran libre.
+fn celda_matriz(i: usize, plantilla: Option<Template>) -> (Direction, Option<Template>, usize) {
+    match i % 4 {
+        0 => (Direction::Long, plantilla, 0),
+        1 => (Direction::Short, plantilla, 1),
+        2 => (Direction::Long, None, 2),
+        _ => (Direction::Short, None, 3),
+    }
+}
+
+/// Asignación histórica sin matriz: método elegido en compra (pares) y
+/// exploración libre en venta (impares). Se conserva para poder reproducir
+/// búsquedas anteriores desactivando la cobertura equilibrada.
+fn celda_historica(i: usize, plantilla: Option<Template>) -> (Direction, Option<Template>, usize) {
+    if i % 2 == 0 {
+        (Direction::Long, plantilla, 0)
+    } else {
+        (Direction::Short, None, 3)
+    }
+}
+
+fn celda(i: usize, plantilla: Option<Template>, cobertura_matriz: bool)
+    -> (Direction, Option<Template>, usize)
+{
+    if cobertura_matriz { celda_matriz(i, plantilla) } else { celda_historica(i, plantilla) }
+}
+
+/// Semilla de la candidata `i` de la población inicial. Con la semilla de
+/// serie (1000) coincide con la histórica `1000 + i`.
+fn semilla_inicial(base: u64, i: usize) -> u64 {
+    base.wrapping_add(i as u64)
+}
+
+/// Semilla de la candidata `i` de la generación `gen` (mutación); la
+/// exploración suma 1000, como hacía la búsqueda histórica. Con la
+/// semilla de serie (1000) reproduce exactamente las semillas antiguas.
+fn semilla_generacion(base: u64, gen: usize, i: usize) -> u64 {
+    base.wrapping_sub(1000)
+        .wrapping_add(gen as u64 * 97 + i as u64)
+}
+
+/// Población inicial: 24 reglas repartidas por las celdas de la matriz
+/// (6 por celda con cobertura equilibrada). Determinista por semilla.
+fn poblacion_inicial(bcfg: &BuildConfig) -> (Vec<Rule>, [u32; 4]) {
+    let plantilla = if bcfg.template_id > 0 { Template::from_id(bcfg.template_id) } else { None };
+    let mut celdas = [0u32; 4];
+    let reglas = (0..24)
+        .map(|i| {
+            let (dir, semilla_metodo, idx) = celda(i, plantilla, bcfg.cobertura_matriz);
+            celdas[idx] += 1;
+            random_rule(dir, semilla_inicial(bcfg.seed, i), semilla_metodo)
+        })
+        .collect();
+    (reglas, celdas)
 }
 
 /// Condición aleatoria del catálogo completo para esa dirección, con
@@ -237,27 +347,35 @@ fn mutate_rule(base: &Rule, seed: u64) -> Rule {
 
 fn next_generation(
     generation: usize,
-    template_id: i64,
+    bcfg: &BuildConfig,
     passed: &[GenStrat],
     elites: &[GenStrat],
-) -> Vec<Rule> {
-    let plantilla = if template_id > 0 { Template::from_id(template_id) } else { None };
-    (0..24)
+) -> (Vec<Rule>, [u32; 4]) {
+    let plantilla = if bcfg.template_id > 0 { Template::from_id(bcfg.template_id) } else { None };
+    let mut celdas = [0u32; 4];
+    let reglas = (0..24)
         .map(|i| {
-            let seed = generation as u64 * 97 + i as u64;
+            let seed = semilla_generacion(bcfg.seed, generation, i);
             if !passed.is_empty() && i % 2 == 1 {
                 mutate_rule(&passed[i % passed.len()].rule, seed)
             } else if passed.is_empty() && !elites.is_empty() && i % 2 == 1 {
                 mutate_rule(&elites[(generation + i) % elites.len()].rule, seed)
             } else {
-                // exploración amplia: reglas nuevas del catálogo completo;
-                // la plantilla elegida orienta como primera condición en
-                // la mitad de las semillas
-                let semilla = if i % 2 == 0 { plantilla } else { None };
-                random_rule(direction_seed(i), seed.wrapping_add(1000), semilla)
+                // exploración amplia: reglas nuevas del catálogo completo,
+                // rotando por las celdas de la matriz (método elegido/libre
+                // × compra/venta) para cubrirlas por igual; sin matriz se
+                // conserva la asignación histórica (método en compra)
+                let (dir, semilla_metodo, idx) = if bcfg.cobertura_matriz {
+                    celda_matriz(i / 2, plantilla)
+                } else {
+                    (Direction::Long, plantilla, 0)
+                };
+                celdas[idx] += 1;
+                random_rule(dir, seed.wrapping_add(1000), semilla_metodo)
             }
         })
-        .collect()
+        .collect();
+    (reglas, celdas)
 }
 
 /// Genera `n_target` estrategias que pasan los filtros, con un presupuesto máximo de iteraciones.
@@ -280,6 +398,12 @@ pub fn build(
                 summary: "No se pudo ejecutar: la robustez estricta requiere al menos 300 barras de entrenamiento; importa un dataset más largo.".into(),
                 candidatos_evaluados: 0,
                 pasaron_filtros: 0,
+                diagnostico: BuildDiagnostic {
+                    semilla: bcfg.seed,
+                    cobertura_matriz: bcfg.cobertura_matriz,
+                    presupuesto: bcfg.n_iterations.max(200),
+                    ..Default::default()
+                },
             };
         }
         &bars[..cut]
@@ -287,17 +411,11 @@ pub fn build(
         bars
     };
 
-    // población inicial: reglas del catálogo completo, mitad compra y
-    // mitad venta; la plantilla elegida orienta la mitad de las semillas
-    let plantilla = if bcfg.template_id > 0 { Template::from_id(bcfg.template_id) } else { None };
-    let seeds: Vec<Rule> = (0..24)
-        .map(|i| {
-            let semilla = if i % 2 == 0 { plantilla } else { None };
-            random_rule(direction_seed(i), 1000 + i as u64, semilla)
-        })
-        .collect();
-
+    // población inicial: reglas del catálogo completo repartidas por las
+    // celdas de la matriz (método elegido/libre × compra/venta)
+    let (seeds, mut celdas_matriz) = poblacion_inicial(bcfg);
     let mut current_gen: Vec<Rule> = seeds;
+    let mut tandas = 0u32;
 
     // contador de rechazos por filtro: al final se dice cual esta bloqueando
     let rechazos: Vec<std::sync::atomic::AtomicU32> =
@@ -306,6 +424,9 @@ pub fn build(
     let mut candidatos_evaluados = 0u32;
     let mut pasaron_filtros = 0u32;
     let mut elites: Vec<GenStrat> = Vec::new();
+    // R3.9: el ATR de las velas de búsqueda es el mismo para todas las
+    // candidatas; se calcula una vez y se comparte (resultado idéntico)
+    let atr_busqueda = super::indicators::atr(search_bars, 14);
     let mut mejor_profit_factor = 0.0f64;
     let mut mejor_recovery_factor = f64::NEG_INFINITY;
     let mut max_operaciones = 0u32;
@@ -316,14 +437,21 @@ pub fn build(
         while reporter.paused() && !reporter.cancelled() {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
+        // el presupuesto manda: la última tanda se recorta a lo que queda,
+        // para que el total evaluado coincida con el presupuesto (R3.8)
+        if current_gen.len() as i64 > iterations_left {
+            current_gen.truncate(iterations_left.max(0) as usize);
+        }
+        if current_gen.is_empty() { break }
+        tandas += 1;
 
         let evaluated: Vec<GenStrat> = current_gen
             .par_iter()
             .map(|rule| {
-                let r = backtest::run_rule(search_bars, rule, cfg).unwrap_or_default();
-                let filter_results = robust::filter_report(&r.metrics, &bcfg.filters);
-                for (idx, result) in filter_results.iter().enumerate() {
-                    if result["ok"] == false {
+                let r = backtest::run_rule_with_atr(search_bars, rule, cfg, &atr_busqueda)
+                    .unwrap_or_default();
+                for (idx, filter) in bcfg.filters.iter().enumerate() {
+                    if !robust::filter_ok(&r.metrics, filter) {
                         rechazos[idx].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
@@ -382,7 +510,9 @@ pub fn build(
 
         // nueva generación: mutación de TODOS los seeds (ya que no mutamos sobre los pasados
         // hasta tener variedad); intercalamos mutaciones de los survivors para converger
-        current_gen = next_generation(gen as usize, bcfg.template_id, &passed, &elites);
+        let (siguiente, celdas) = next_generation(gen as usize, bcfg, &passed, &elites);
+        for (total, n) in celdas_matriz.iter_mut().zip(celdas) { *total += n; }
+        current_gen = siguiente;
     }
 
     // ── seleccion ──────────────────────────────────────────────────────
@@ -401,6 +531,7 @@ pub fn build(
             bcfg.n_target,
             0.95,
         );
+        let atr_completo = super::indicators::atr(bars, 14);
         passed = passed
             .into_par_iter()
             .map(|mut s| {
@@ -410,7 +541,8 @@ pub fn build(
                     s.robust.calificado = false;
                 }
                 if s.robust.calificado {
-                    s.result = backtest::run_rule(bars, &s.rule, cfg).unwrap_or_default();
+                    s.result = backtest::run_rule_with_atr(bars, &s.rule, cfg, &atr_completo)
+                        .unwrap_or_default();
                 }
                 s
             })
@@ -448,9 +580,68 @@ pub fn build(
         passed.sort_by(|a, b| b.result.metrics.profit_factor
             .partial_cmp(&a.result.metrics.profit_factor).unwrap_or(std::cmp::Ordering::Equal));
     }
+    // diagnóstico en cifras (R3.8): semilla, presupuesto, cobertura y
+    // descartes por categoría; el resumen lo cuenta en sencillo para que
+    // «no se guardó ninguna» no parezca un fallo de la app
+    let mut descartes: Vec<Descarte> = Vec::new();
+    let min_trades_rejected = rechazos_min_trades.load(std::sync::atomic::Ordering::Relaxed);
+    if min_trades_rejected > 0 {
+        descartes.push(Descarte {
+            categoria: format!("Pocas operaciones (< {})", bcfg.min_trades),
+            cantidad: min_trades_rejected,
+        });
+    }
+    for (idx, filter) in bcfg.filters.iter().enumerate() {
+        let rejected = rechazos[idx].load(std::sync::atomic::Ordering::Relaxed);
+        if rejected > 0 {
+            let label = robust::METRICAS.iter()
+                .find(|(key, _, _)| *key == filter.metric)
+                .map(|(_, label, _)| *label)
+                .unwrap_or(&filter.metric);
+            descartes.push(Descarte {
+                categoria: format!("Filtro {label} {} {}", filter.op, filter.value),
+                cantidad: rejected,
+            });
+        }
+    }
+    if bcfg.por_robustez && robust_evaluated > robust_qualified {
+        descartes.push(Descarte {
+            categoria: "Robustez estricta".into(),
+            cantidad: (robust_evaluated - robust_qualified) as u32,
+        });
+    }
+    let diagnostico = BuildDiagnostic {
+        semilla: bcfg.seed,
+        cobertura_matriz: bcfg.cobertura_matriz,
+        presupuesto: bcfg.n_iterations.max(200),
+        tandas,
+        candidatos_evaluados,
+        pasaron_filtros,
+        finalistas_robustez: robust_evaluated as u32,
+        calificadas_robustez: robust_qualified as u32,
+        guardadas: passed.len() as u32,
+        celdas_matriz,
+        descartes,
+    };
     let mut summary = vec![format!(
-        "Evaluación base: {candidatos_evaluados} candidatos; {pasaron_filtros} superaron todos los filtros y el mínimo de operaciones."
+        "Diagnóstico: semilla {}; se probaron {} candidatas en {} tandas (presupuesto {}), {} pasaron los filtros y {} quedaron guardadas.",
+        diagnostico.semilla, candidatos_evaluados, tandas, diagnostico.presupuesto,
+        pasaron_filtros, diagnostico.guardadas
     )];
+    if diagnostico.guardadas == 0 && candidatos_evaluados > 0 {
+        summary.push(
+            "Que no se guarde ninguna no significa que la app falle: ninguna candidata superó todos los criterios. Abajo está qué bloqueó a cada grupo; puedes repetir la búsqueda con otra semilla o aflojar un filtro en Opciones avanzadas.".into()
+        );
+    }
+    if bcfg.cobertura_matriz {
+        summary.push(format!(
+            "Cobertura equilibrada de la exploración: método elegido en compra {}, en venta {}; exploración libre en compra {}, en venta {}.",
+            celdas_matriz[0], celdas_matriz[1], celdas_matriz[2], celdas_matriz[3]
+        ));
+    }
+    summary.push(format!(
+        "Evaluación base: {candidatos_evaluados} candidatos; {pasaron_filtros} superaron todos los filtros y el mínimo de operaciones."
+    ));
     if candidatos_evaluados > 1 {
         summary.push(format!(
             "Aviso en sencillo: se probaron {candidatos_evaluados} estrategias para encontrar estas. Cuantas más se prueban, más fácil es que alguna parezca buena solo por suerte; por eso la validación OOS y el holdout final no se usan para buscar."
@@ -469,7 +660,6 @@ pub fn build(
     {
         summary.push("Los descartes por criterio pueden solaparse; un candidato puede incumplir varios.".into());
     }
-    let min_trades_rejected = rechazos_min_trades.load(std::sync::atomic::Ordering::Relaxed);
     if min_trades_rejected > 0 {
         summary.push(format!(
             "Mínimo de operaciones (< {}): {min_trades_rejected} candidatos descartados.",
@@ -515,6 +705,7 @@ pub fn build(
         summary: summary.join("\n"),
         candidatos_evaluados,
         pasaron_filtros,
+        diagnostico,
     }
 }
 
@@ -701,7 +892,7 @@ mod tests {
         };
 
         assert!(base_filter_rank(&elite, &bcfg).0 < 2);
-        let next = next_generation(0, 1, &[], &[elite]);
+        let (next, _celdas) = next_generation(0, &bcfg, &[], &[elite]);
 
         // el hijo impar muta desde la élite; los pares exploran reglas nuevas
         assert_eq!(next[1], mutate_rule(
@@ -819,6 +1010,189 @@ mod tests {
             s.rule.validate().unwrap();
             assert!(s.name.contains(s.rule.direction.label_es()), "nombre: {}", s.name);
         }
+    }
+
+    #[test]
+    fn r36_la_matriz_reparte_metodo_y_direccion_por_igual() {
+        // población inicial: 6 por celda, método elegido también en venta
+        let bcfg = BuildConfig::default();
+        let (reglas, celdas) = poblacion_inicial(&bcfg);
+        assert_eq!(celdas, [6, 6, 6, 6]);
+        assert_eq!(reglas.iter().filter(|r| r.direction == Direction::Long).count(), 12);
+        assert_eq!(reglas.iter().filter(|r| r.direction == Direction::Short).count(), 12);
+        // exploración de la siguiente generación: 3 por celda
+        let elite = GenStrat {
+            rule: Rule::from_template(Template::MaCross, [8.0, 22.0, 0.0], Direction::Long),
+            name: "elite".into(),
+            result: BacktestOutput::default(),
+            robust: Robustness::default(),
+        };
+        let (_next, celdas) = next_generation(0, &bcfg, &[], &[elite]);
+        assert_eq!(celdas, [3, 3, 3, 3]);
+        // sin matriz se reproduce la asignación histórica correlacionada
+        let historica = BuildConfig { cobertura_matriz: false, ..BuildConfig::default() };
+        let (_reglas, celdas) = poblacion_inicial(&historica);
+        assert_eq!(celdas, [12, 0, 0, 12]);
+    }
+
+    #[test]
+    fn r36_matriz_metodo_direccion_timeframe_sin_ramas_por_par() {
+        // R3.6: el mismo motor para los 3 métodos × compra/venta × los 7
+        // timeframes de la interfaz y dos especificaciones de símbolo
+        // (pip de 4 y de 2 decimales): cambiar de par/TF no toca código
+        let metodos = [Template::MaCross, Template::RsiReversion, Template::AtrBreakout];
+        let minutos = [1i64, 5, 15, 30, 60, 240, 1440];
+        let mut casos = 0;
+        for metodo in metodos {
+            for dir in [Direction::Long, Direction::Short] {
+                for paso in minutos {
+                    let mut bars = serie(600);
+                    for (i, b) in bars.iter_mut().enumerate() {
+                        b.time = 1_700_000_000 + i as i64 * paso * 60;
+                    }
+                    for pip_size in [0.0001, 0.01] {
+                        let cfg = EngineCfg { pip_size, tick_size: pip_size / 10.0, ..Default::default() };
+                        let rule = Rule::from_template(metodo, metodo.default_params(), dir);
+                        assert!((1..=MAX_ENTRY_CONDITIONS).contains(&rule.conditions.len()));
+                        let out = backtest::run_rule(&bars, &rule, &cfg).unwrap();
+                        assert!(out.metrics.net_profit.is_finite());
+                        assert!(out.trades.iter().all(|t| t.direction == dir));
+                        casos += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(casos, 3 * 2 * 7 * 2);
+    }
+
+    #[test]
+    fn r38_misma_semilla_mismas_candidatas_y_otra_semilla_otras() {
+        let bcfg = BuildConfig::default();
+        let (a, _) = poblacion_inicial(&bcfg);
+        let (b, _) = poblacion_inicial(&bcfg);
+        assert_eq!(a, b, "misma semilla, misma población");
+        let otra = BuildConfig { seed: 7, ..BuildConfig::default() };
+        let (c, _) = poblacion_inicial(&otra);
+        assert_ne!(a, c, "otra semilla explora otras candidatas");
+        // y la búsqueda completa se reproduce con la semilla visible
+        let bars = serie(800);
+        let mut cfg_busqueda = BuildConfig {
+            n_target: 4, n_iterations: 240, seed: 42, ..BuildConfig::default()
+        };
+        cfg_busqueda.filters = vec![MetricFilter::new("profitFactor", ">=", 0.5)];
+        cfg_busqueda.min_trades = 1;
+        cfg_busqueda.por_robustez = false;
+        let r1 = build(&bars, &EngineCfg::default(), &cfg_busqueda, &SilentReporter);
+        let r2 = build(&bars, &EngineCfg::default(), &cfg_busqueda, &SilentReporter);
+        assert_eq!(r1.diagnostico, r2.diagnostico);
+        assert_eq!(r1.diagnostico.semilla, 42);
+        assert_eq!(
+            r1.strategies.iter().map(|s| &s.rule).collect::<Vec<_>>(),
+            r2.strategies.iter().map(|s| &s.rule).collect::<Vec<_>>(),
+        );
+        assert!(r1.summary.contains("Diagnóstico: semilla 42"));
+    }
+
+    #[test]
+    fn r38_el_presupuesto_manda_y_el_diagnostico_cuadra() {
+        // filtros imposibles: se agota el presupuesto exacto, sin pasarse
+        let bars = serie(800);
+        let bcfg = BuildConfig {
+            n_target: 10,
+            n_iterations: 200,
+            min_trades: 10_000,
+            por_robustez: false,
+            filters: vec![MetricFilter::new("profitFactor", ">=", 1_000_000_000.0)],
+            ..BuildConfig::default()
+        };
+        let out = build(&bars, &EngineCfg::default(), &bcfg, &SilentReporter);
+        let d = &out.diagnostico;
+        assert_eq!(d.presupuesto, 200);
+        assert_eq!(d.candidatos_evaluados, 200, "total evaluado = presupuesto");
+        assert_eq!(d.pasaron_filtros, 0);
+        assert_eq!(d.guardadas, 0);
+        assert!(d.tandas >= 8);
+        // descartes por categoría con recuento completo
+        assert!(d.descartes.iter().any(|x| x.categoria.starts_with("Pocas operaciones")
+            && x.cantidad == 200));
+        assert!(d.descartes.iter().any(|x| x.categoria.contains("Profit factor")
+            && x.cantidad == 200));
+        // cobertura equilibrada también en el diagnóstico
+        assert_eq!(d.celdas_matriz[0], d.celdas_matriz[1]);
+        assert_eq!(d.celdas_matriz[2], d.celdas_matriz[3]);
+        // cero guardadas se explica en sencillo, no parece un fallo
+        assert!(out.summary.contains("no significa que la app falle"));
+        assert!(out.summary.contains("Cobertura equilibrada"));
+    }
+
+    #[test]
+    fn r39_atr_compartido_da_resultados_identicos() {
+        // la optimización de escalado no puede cambiar ni un céntimo
+        let bars = serie(2000);
+        let atr = super::super::indicators::atr(&bars, 14);
+        let bcfg = BuildConfig::default();
+        let (reglas, _) = poblacion_inicial(&bcfg);
+        for rule in &reglas {
+            let a = backtest::run_rule(&bars, rule, &EngineCfg::default()).unwrap();
+            let b = backtest::run_rule_with_atr(&bars, rule, &EngineCfg::default(), &atr).unwrap();
+            assert_eq!(a.metrics.net_profit, b.metrics.net_profit);
+            assert_eq!(a.metrics.profit_factor, b.metrics.profit_factor);
+            assert_eq!(a.trades.len(), b.trades.len());
+            for (x, y) in a.trades.iter().zip(b.trades.iter()) {
+                assert_eq!(x.profit, y.profit);
+                assert_eq!(x.open_price, y.open_price);
+                assert_eq!(x.close_price, y.close_price);
+            }
+        }
+    }
+
+    /// Benchmark reproducible de escalado (R3.9), fuera de la suite normal:
+    /// `cargo test --release benchmark_escalado -- --ignored --nocapture`.
+    /// Datos sintéticos; mide generación al crecer velas y presupuesto y
+    /// una corrida con robustez estricta sobre 43.000 velas (referencia
+    /// R0.5). No sustituye la medición en Windows de Jesús.
+    #[test]
+    #[ignore]
+    fn benchmark_escalado_r39() {
+        use std::time::Instant;
+        for n_bars in [5_000usize, 20_000, 43_000] {
+            for presupuesto in [480u32, 1920] {
+                let bars = serie(n_bars);
+                let bcfg = BuildConfig {
+                    n_target: 2000,
+                    n_iterations: presupuesto,
+                    min_trades: 10_000,
+                    por_robustez: false,
+                    filters: vec![MetricFilter::new("profitFactor", ">=", 1_000_000_000.0)],
+                    ..BuildConfig::default()
+                };
+                let t = Instant::now();
+                let out = build(&bars, &EngineCfg::default(), &bcfg, &SilentReporter);
+                let ms = t.elapsed().as_millis();
+                println!(
+                    "R3.9 velas={n_bars} presupuesto={presupuesto} evaluadas={} tiempo={ms}ms candidatas/s={:.0}",
+                    out.candidatos_evaluados,
+                    out.candidatos_evaluados as f64 / (ms.max(1) as f64 / 1000.0),
+                );
+                assert_eq!(out.candidatos_evaluados, presupuesto);
+            }
+        }
+        // robustez estricta sobre la referencia de 43.000 velas
+        let bars = serie(43_000);
+        let bcfg = BuildConfig {
+            n_target: 10,
+            n_iterations: 480,
+            min_trades: 1,
+            por_robustez: true,
+            filters: vec![MetricFilter::new("profitFactor", ">=", 0.5)],
+            ..BuildConfig::default()
+        };
+        let t = Instant::now();
+        let out = build(&bars, &EngineCfg::default(), &bcfg, &SilentReporter);
+        println!(
+            "R3.9 robustez estricta velas=43000 evaluadas={} guardadas={} tiempo={}ms",
+            out.candidatos_evaluados, out.strategies.len(), t.elapsed().as_millis(),
+        );
     }
 
     #[test]

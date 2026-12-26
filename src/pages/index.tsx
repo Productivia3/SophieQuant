@@ -177,6 +177,8 @@ export function S02BuildConfig() {
     minTrades: 20,
     porRobustez: true,
     monteCarlo: true,
+    seed: 1000,
+    coberturaMatriz: true,
   })
   const [filters, setFilters] = useState<MetricFilter[]>([
     { metric: 'profitFactor', op: '>=', value: 1.15 },
@@ -207,6 +209,7 @@ export function S02BuildConfig() {
         nTarget: form.nTarget, templateId: form.templateId,
         filters, minTrades: form.minTrades, porRobustez: form.porRobustez,
         monteCarlo: form.porRobustez || form.monteCarlo,
+        seed: form.seed, coberturaMatriz: form.coberturaMatriz,
       })
       navigate(`/build/run/${buildId}`)
     } catch (e) {
@@ -262,7 +265,7 @@ export function S02BuildConfig() {
           <details className="rounded-md border border-border bg-surface">
             <summary className="cursor-pointer px-3 py-2.5 text-sm text-muted hover:text-text">
               Opciones avanzadas
-              <span className="ml-2 text-xs">semilla, filtros y robustez — los valores de serie ya son seguros</span>
+              <span className="ml-2 text-xs">método, semilla, filtros y robustez — los valores de serie ya son seguros</span>
             </summary>
             <div className="space-y-4 p-3 pt-1">
             <Section title="Búsqueda y volumen">
@@ -281,6 +284,19 @@ export function S02BuildConfig() {
               <Row label="Estrategias objetivo">
                 <input type="number" min={10} max={2000} className={inputCls} aria-label="Estrategias objetivo"
                   value={form.nTarget} onChange={e => setForm({ ...form, nTarget: Math.max(10, +e.target.value) })} />
+              </Row>
+              <Row label={<>Semilla de búsqueda<HelpTip termId="semilla-busqueda" /></>}>
+                <input type="number" min={0} max={999999999} className={`${inputCls} w-36`} aria-label="Semilla de búsqueda"
+                  value={form.seed}
+                  onChange={e => setForm({ ...form, seed: Math.min(999999999, Math.max(0, Math.trunc(+e.target.value) || 0)) })} />
+                <span className="text-xs text-muted">misma semilla y mismos datos = mismas candidatas</span>
+              </Row>
+              <Row label={<>Cobertura equilibrada<HelpTip termId="cobertura-equilibrada" /></>}>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={form.coberturaMatriz} aria-label="Cobertura equilibrada"
+                    onChange={e => setForm({ ...form, coberturaMatriz: e.target.checked })} />
+                  <span>método elegido y libre, en compra y en venta, por igual</span>
+                </label>
               </Row>
             </Section>
 
