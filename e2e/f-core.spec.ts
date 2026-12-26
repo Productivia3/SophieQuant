@@ -69,7 +69,7 @@ test.describe('F09 data manager', () => {
     await expect(page.getByRole('table')).toBeVisible()
     await page.getByRole('button', { name: /importar histórico/i }).click()
     await expect(page).toHaveURL(/\/#\/data-manager/)
-    await expect(page.getByRole('heading', { name: /gestor de datos/i })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /importar datos/i })).toBeVisible()
   })
 
   test('F09-E1 la pantalla Datos no ofrece descarga simulada', async ({ page }) => {
@@ -127,7 +127,10 @@ test.describe('F01 generar estrategias', () => {
     // asegurar datos primero (fake-layer: el seed ya trae datasets)
     await page.goto('/#/build/new')
     await expect(page.getByLabel('Símbolo')).toBeVisible()
-    await expect(page.getByLabel('Condición semilla')).toBeVisible()
+    // modo simple: la semilla vive tras «Opciones avanzadas»
+    await expect(page.getByLabel('Condición semilla', { exact: true })).toBeHidden()
+    await page.getByText('Opciones avanzadas').click()
+    await expect(page.getByLabel('Condición semilla', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: /generar estrategias/i }).click()
     // S03: página de build en vivo
     await expect(page.getByRole('progressbar')).toBeVisible()
@@ -152,6 +155,7 @@ test.describe('F01 generar estrategias', () => {
     await expect(page.getByRole('button', { name: /generar estrategias/i })).toBeDisabled()
 
     await page.getByRole('button', { name: /^m1$/ }).click()
+    await page.getByText('Opciones avanzadas').click()
     await expect(page.getByText('Búsqueda y volumen')).toBeVisible()
     await expect(page.getByText('Filtros por cualquier métrica')).toBeVisible()
     await expect(page.getByRole('button', { name: /generar estrategias/i })).toBeEnabled()
@@ -264,6 +268,7 @@ test.describe('F01 generar estrategias', () => {
 
   test('F01-E4 objetivo y filtros clamp de rango', async ({ page }) => {
     await page.goto('/#/build/new')
+    await page.getByText('Opciones avanzadas').click()
     const target = page.getByLabel('Estrategias objetivo')
     await target.fill('9')           // min=10 → display clamp
     await expect(target).toHaveValue(/^\d+$/) // acepta número

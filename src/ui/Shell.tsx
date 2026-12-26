@@ -1,36 +1,48 @@
-import { NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import {
-  LayoutDashboard, Database, Wand2, Layers, LibraryBig, RefreshCw,
+  LayoutDashboard, Database, Wand2, LibraryBig, RefreshCw,
   ArrowUpNarrowWide as ImproveIcon, SlidersHorizontal, Columns3, Workflow,
   Boxes, BarChart3, Import, Settings, FlaskConical, Activity,
-  Download, Repeat, FileDown, GitCompareArrows, Menu, X,
+  Download, Repeat, FileDown, GitCompareArrows, Menu, X, BookOpen, ChevronDown,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 
-const items = [
-  { to: '/', label: 'Proyecto', icon: LayoutDashboard },
+// Menú en dos niveles (reorganización visual 2026-12-26): el camino normal
+// visible y el resto tras «Avanzado». Ninguna pantalla desaparece.
+// Renombres: «Proyecto» → «Inicio» (para no confundirlo con «Proyectos»,
+// ahora «Proyectos guardados») y «Gestor de datos» → «Importar datos»
+// (para no confundirlo con «Datos»).
+const mainItems = [
+  { to: '/', label: 'Inicio', icon: LayoutDashboard },
   { to: '/build/new', label: 'Constructor', icon: Wand2 },
   { to: '/bank', label: 'Banco de estrategias', icon: LibraryBig },
+  { to: '/data', label: 'Datos', icon: Database },
+  { to: '/export', label: 'Exportar a MT5', icon: FileDown },
+  { to: '/docs', label: 'Documentación', icon: BookOpen },
+]
+
+const advancedItems = [
   { to: '/retester', label: 'Retesteo', icon: RefreshCw },
   { to: '/improver', label: 'Refinador', icon: ImproveIcon },
   { to: '/optimizer', label: 'Optimizador', icon: SlidersHorizontal },
   { to: '/wfmatrix', label: 'Matriz WF', icon: Columns3 },
   { to: '/montecarlo', label: 'Monte Carlo', icon: Repeat },
   { to: '/robustness', label: 'Robustez (SPP/Perf)', icon: Activity },
-  { to: '/projects', label: 'Proyectos', icon: Workflow },
+  { to: '/projects', label: 'Proyectos guardados', icon: Workflow },
   { to: '/portfolio', label: 'Cartera', icon: Boxes },
   { to: '/analyzer', label: 'Laboratorio', icon: BarChart3 },
-  { to: '/data', label: 'Datos', icon: Database },
-  { to: '/data-manager', label: 'Gestor de datos', icon: Import },
-  { to: '/export', label: 'Exportar código', icon: FileDown },
+  { to: '/data-manager', label: 'Importar datos', icon: Import },
   { to: '/diff', label: 'Paridad', icon: GitCompareArrows },
   { to: '/design', label: 'Sistema de diseño', icon: Download },
   { to: '/settings', label: 'Ajustes', icon: Settings },
 ]
 
 export function Shell() {
-  const navigate = useNavigate()
+  const location = useLocation()
+  const inAdvanced = advancedItems.some(i => location.pathname.startsWith(i.to))
+  const [advancedOpen, setAdvancedOpen] = useState(inAdvanced)
+  useEffect(() => { if (inAdvanced) setAdvancedOpen(true) }, [inAdvanced])
   const [navOpen, setNavOpen] = useState(false)
   const [appError, setAppError] = useState<string | null>(null)
   const closeNav = () => setNavOpen(false)
@@ -85,26 +97,63 @@ export function Shell() {
           <span className="text-base font-semibold tracking-tight">SophieQuant</span>
           <span className="ml-auto rounded-pill bg-surface-raised px-1.5 text-xs text-muted">v0.1</span>
         </div>
-        <ul className="flex-1 p-2">
-          {items.map(({ to, label, icon: Icon }) => (
-            <li key={to}>
-              <NavLink
-                to={to}
-                onClick={closeNav}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-fast ${
-                    isActive
-                      ? 'bg-surface-raised text-text shadow-[inset_2px_0_0_var(--color-accent)]'
-                      : 'text-muted hover:bg-surface-raised hover:text-text'
-                  }`
-                }
-              >
-                <Icon aria-hidden size={16} />
-                {label}
-              </NavLink>
-            </li>
-          ))}
-        </ul>
+        <div className="flex-1 overflow-y-auto p-2 qf-scroll">
+          <ul>
+            {mainItems.map(({ to, label, icon: Icon }) => (
+              <li key={to}>
+                <NavLink
+                  to={to}
+                  end={to === '/'}
+                  onClick={closeNav}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-fast ${
+                      isActive
+                        ? 'bg-surface-raised text-text shadow-[inset_2px_0_0_var(--color-accent)]'
+                        : 'text-muted hover:bg-surface-raised hover:text-text'
+                    }`
+                  }
+                >
+                  <Icon aria-hidden size={16} />
+                  {label}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            aria-controls="advanced-nav"
+            onClick={() => setAdvancedOpen(o => !o)}
+            className="mt-3 flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted transition-fast hover:bg-surface-raised hover:text-text"
+          >
+            <SlidersHorizontal aria-hidden size={16} />
+            Avanzado
+            <ChevronDown aria-hidden size={14}
+              className={`ml-auto transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {advancedOpen && (
+            <ul id="advanced-nav">
+              {advancedItems.map(({ to, label, icon: Icon }) => (
+                <li key={to}>
+                  <NavLink
+                    to={to}
+                    onClick={closeNav}
+                    className={({ isActive }) =>
+                      `flex items-center gap-2.5 rounded-md py-1.5 pl-7 pr-2 text-sm transition-fast ${
+                        isActive
+                          ? 'bg-surface-raised text-text shadow-[inset_2px_0_0_var(--color-accent)]'
+                          : 'text-muted hover:bg-surface-raised hover:text-text'
+                      }`
+                    }
+                  >
+                    <Icon aria-hidden size={15} />
+                    {label}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -136,6 +185,7 @@ export function Shell() {
             <Route path="/diff" element={<S25Diff />} />
             <Route path="/settings" element={<S23Settings />} />
             <Route path="/analyzer" element={<S24Analyzer />} />
+            <Route path="/docs" element={<S26Docs />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </main>
@@ -147,7 +197,6 @@ export function Shell() {
             <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${api.isDesktop() ? 'bg-success' : 'bg-warning'}`} />
             <span>{api.isDesktop() ? 'aplicación de escritorio' : 'núcleo simulado (navegador)'}</span>
           </span>
-          <button onClick={() => navigate('/design')} className="hover:text-text">design system</button>
         </footer>
       </div>
     </div>
@@ -160,6 +209,7 @@ import { S01Dashboard, S02BuildConfig, S03BuildRun, S04Bank, S05Strategy, S06Cha
   S13MonteCarlo, S14Robustness, S15OptProfile, S16Projects, S18Portfolio,
   S19PortfolioResults, S20Data,
   S21DataManager, S22Export, S23Settings, S24Analyzer, S25Diff, DesignPage } from '../pages'
+import { S26Docs } from '../pages/docs'
 import { EmptyState } from '../components/EmptyState'
 export function NotFound() {
   return (

@@ -20,6 +20,7 @@ import { HistoryPanel } from '../components/HistoryPanel'
 import { estadoTone, estadoTexto } from '../lib/verdicts'
 import type { StrategyVerdicts, MetricFilter, BuildMetric, RobustnessWeight, ExportVerificacion } from '../lib/api'
 import { BuildLog } from '../components/BuildLog'
+import { HelpTip } from '../components/HelpTip'
 import { fmtBytes, fmtDate, fmtMoney, fmtNum } from '../lib/utils'
 
 const selectCls = 'h-8 rounded-md border border-border-input bg-surface px-2 text-sm text-text'
@@ -33,7 +34,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
     </fieldset>
   )
 }
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-center gap-3">
       <span className="w-48 shrink-0 text-sm text-muted">{label}</span>
@@ -106,7 +107,7 @@ export function S01Dashboard() {
 
   return (
     <Page
-      title="Proyecto"
+      title="Inicio"
       icon={<Database size={16} />}
       actions={
         <Button variant="primary" onClick={() => navigate('/build/new')}>
@@ -235,7 +236,7 @@ export function S02BuildConfig() {
               {symbols.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </Row>
-          <Row label="Timeframe">
+          <Row label={<>Timeframe<HelpTip termId="timeframe" /></>}>
             <div className="flex gap-1">
               {tfList.map(tf => (
                 <button key={tf} type="button" onClick={() => setForm({ ...form, timeframe: tf })}
@@ -258,9 +259,14 @@ export function S02BuildConfig() {
         </Section>
 
         {hasData && (
-          <>
+          <details className="rounded-md border border-border bg-surface">
+            <summary className="cursor-pointer px-3 py-2.5 text-sm text-muted hover:text-text">
+              Opciones avanzadas
+              <span className="ml-2 text-xs">semilla, filtros y robustez — los valores de serie ya son seguros</span>
+            </summary>
+            <div className="space-y-4 p-3 pt-1">
             <Section title="Búsqueda y volumen">
-              <Row label="Condición semilla">
+              <Row label={<>Condición semilla<HelpTip termId="condicion-semilla" /></>}>
                 <select className={selectCls} value={form.templateId}
                   onChange={e => setForm({ ...form, templateId: +e.target.value })} aria-label="Condición semilla">
                   {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -327,7 +333,7 @@ export function S02BuildConfig() {
                 <input type="number" min={1} className={`${inputCls} w-28`} aria-label="Operaciones mínimas"
                   value={form.minTrades} onChange={e => setForm({ ...form, minTrades: +e.target.value })} />
               </Row>
-              <Row label="Monte Carlo integrado">
+              <Row label={<>Monte Carlo integrado<HelpTip termId="monte-carlo" /></>}>
                 <input type="checkbox" checked={form.porRobustez || form.monteCarlo}
                   disabled={form.porRobustez} aria-label="Monte Carlo integrado"
                   onChange={e => setForm({ ...form, monteCarlo: e.target.checked })} />
@@ -355,7 +361,8 @@ export function S02BuildConfig() {
                 </div>
               )}
             </Section>
-          </>
+            </div>
+          </details>
         )}
       </form>
     </Page>
@@ -461,17 +468,17 @@ export function S04Bank() {
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 
   const cols = useMemo(() => ([
-    { key: 'name', label: 'Estrategia' },
-    { key: 'symbol', label: 'Símbolo' },
-    { key: 'tf', label: 'TF' },
-    { key: 'net', label: 'Beneficio neto' },
-    { key: 'pf', label: 'PF' },
-    { key: 'wr', label: 'Tasa de acierto' },
-    { key: 'dd', label: 'Max DD' },
-    { key: 'trades', label: 'Trades' },
-    { key: 'sharpe', label: 'Sharpe' },
-    { key: 'rob', label: 'Robustez' },
-    { key: 'score', label: 'Score' },
+    { key: 'name', label: 'Estrategia', help: undefined },
+    { key: 'symbol', label: 'Símbolo', help: undefined },
+    { key: 'tf', label: 'TF', help: 'timeframe' },
+    { key: 'net', label: 'Beneficio neto', help: 'beneficio-neto' },
+    { key: 'pf', label: 'PF', help: 'profit-factor' },
+    { key: 'wr', label: 'Tasa de acierto', help: 'tasa-acierto' },
+    { key: 'dd', label: 'Max DD', help: 'max-dd' },
+    { key: 'trades', label: 'Trades', help: undefined },
+    { key: 'sharpe', label: 'Sharpe', help: 'sharpe' },
+    { key: 'rob', label: 'Robustez', help: 'robustez' },
+    { key: 'score', label: 'Score', help: 'score' },
   ] as const), [])
 
   const [verdicts, setVerdicts] = useState<Record<number, StrategyVerdicts>>({})
@@ -627,6 +634,7 @@ export function S04Bank() {
                       ? sort.direction === 'asc' ? <ArrowUp size={13} aria-hidden /> : <ArrowDown size={13} aria-hidden />
                       : <ArrowUpDown size={13} aria-hidden className="opacity-50" />}
                   </button>
+                  {c.help && <HelpTip termId={c.help} />}
                 </th>
               ))}
             </tr>
@@ -821,20 +829,16 @@ export function S05Strategy() {
             )}
           </section>
           <StatRow>
-            <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} />
+            <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} help="beneficio-neto" />
             {m?.totalCosts != null && (
               <StatCard label="Costes totales" value={m.totalCosts} unit="USD"
-                hint="Spread, slippage, comisión y swap de la corrida" />
+                hint="Spread, slippage, comisión y swap de la corrida" help="costes" />
             )}
-            <StatCard label="Profit factor" value={m?.profitFactor ?? 0} tone={(m?.profitFactor ?? 0) >= 1.3 ? 'pass' : 'fail'} />
-            <StatCard label="Tasa de acierto" value={(m?.winRate ?? 0) * 100} unit="%" />
-            <StatCard label="Max DD" value={m?.maxDD ?? 0} unit="%" tone="fail" />
+            <StatCard label="Profit factor" value={m?.profitFactor ?? 0} tone={(m?.profitFactor ?? 0) >= 1.3 ? 'pass' : 'fail'} help="profit-factor" />
+            <StatCard label="Tasa de acierto" value={(m?.winRate ?? 0) * 100} unit="%" help="tasa-acierto" />
+            <StatCard label="Max DD" value={m?.maxDD ?? 0} unit="%" tone="fail" help="max-dd" />
             <StatCard label="Sharpe anualizado" value={m?.sharpeAnual ?? 0}
-              hint="Sobre retornos diarios, comparable con MT5" />
-            <StatCard label="Sharpe por operacion" value={m?.sharpe ?? 0}
-              hint="El otro Sharpe: por operacion, no anualizado" />
-            <StatCard label="MAE medio" value={m?.maePct ?? 0} unit="%"
-              hint="Lo peor que se puso cada posicion" />
+              hint="Sobre retornos diarios, comparable con MT5" help="sharpe" />
             <StatCard label="Trades" value={m?.nTrades ?? 0} />
           </StatRow>
 
@@ -900,6 +904,18 @@ export function S05Strategy() {
             )}
           </section>
 
+          <details className="rounded-md border border-border bg-surface">
+            <summary className="cursor-pointer px-3 py-2.5 text-sm text-muted hover:text-text">
+              Avanzado
+              <span className="ml-2 text-xs">riesgo MAE/MFE, historial y análisis Python</span>
+            </summary>
+            <div className="space-y-4 p-3 pt-1">
+          <StatRow>
+            <StatCard label="Sharpe por operacion" value={m?.sharpe ?? 0}
+              hint="El otro Sharpe: por operacion, no anualizado" help="sharpe" />
+            <StatCard label="MAE medio" value={m?.maePct ?? 0} unit="%"
+              hint="Lo peor que se puso cada posicion" help="mae-mfe" />
+          </StatRow>
           <section className="rounded-md border border-border bg-surface p-3">
             <div className="mb-2 flex items-center gap-2">
               <h2 className="text-sm font-semibold text-muted">Riesgo real (MAE / MFE y capital diario)</h2>
@@ -987,6 +1003,8 @@ export function S05Strategy() {
               </ul>
             )}
           </section>
+            </div>
+          </details>
         </div>
       )}
     </Page>
@@ -1085,7 +1103,7 @@ export function S22Export() {
   }
 
   return (
-    <Page title="Export código fuente" icon={<FileCode2 size={16} />}>
+    <Page title="Exportar a MT5" icon={<FileCode2 size={16} />}>
       <div className="grid gap-4 p-4 xl:grid-cols-[1fr_1.2fr]">
         <div>
           <h2 className="mb-2 text-base font-semibold">1. Elige la estrategia</h2>

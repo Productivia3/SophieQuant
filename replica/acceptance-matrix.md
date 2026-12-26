@@ -75,6 +75,18 @@ la evidencia.
 | R7.4 | Artefactos Windows versionados para uso personal, hashes y documentación (D7: sin publicación/licencia/soporte/firma como requisitos) | CI verifica artefactos/hashes | Instalar artefactos en el equipo de Jesús | Pendiente |
 | R7.5 | Sin S1/S2 abiertos y gates completos | CI completa | Checklist, bugs y excepciones aprobadas | Pendiente |
 
+## Nota de presentación (2026-12-26)
+
+Reorganización visual como punto aislado, aprobada por Jesús sin reordenar
+el plan: menú en dos niveles (Inicio, Constructor, Banco, Datos, Exportar a
+MT5 y Documentación visibles; el resto tras «Avanzado», sin perder
+pantallas), Documentación en sencillo con glosario buscable, ayuda
+contextual discreta («?» pequeño, explicación en el sitio y «ver más» en
+letra pequeña al término exacto) y Constructor/ficha en modo simple.
+Renombres: «Proyecto» → «Inicio», «Proyectos» → «Proyectos guardados»,
+«Gestor de datos» → «Importar datos», «Exportar código» → «Exportar a MT5».
+Solo presentación; la sencillez se testea durante la Demo (H8).
+
 ## Funcionalidades fuera de alcance 1.0
 
 La matriz de comparación completa permanece en `replica/features.csv`; esta

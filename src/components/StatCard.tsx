@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { cn, fmtNum } from '../lib/utils'
+import { HelpTip } from './HelpTip'
 
 interface Props {
   label: string
@@ -15,9 +16,11 @@ interface Props {
    * una de las cosas que mas se echa de menos en las herramientas de la categoria.
    */
   hint?: string
+  /** Término del glosario: muestra el «?» discreto de ayuda contextual. */
+  help?: string
 }
 
-export function StatCard({ label, value, unit, delta, tone = 'neutral', mono = true, className, hint }: Props) {
+export function StatCard({ label, value, unit, delta, tone = 'neutral', mono = true, className, hint, help }: Props) {
   const isNum = typeof value === 'number'
   return (
     <div className={cn(
@@ -26,7 +29,9 @@ export function StatCard({ label, value, unit, delta, tone = 'neutral', mono = t
     )} title={hint}>
       <div className="text-xs text-muted font-medium">
         {label}
-        {hint && <span aria-hidden className="ml-1 cursor-help text-muted/70">?</span>}
+        {help
+          ? <HelpTip termId={help} />
+          : hint && <span aria-hidden className="ml-1 cursor-help text-muted/70">?</span>}
       </div>
       <div className={cn(
         'text-lg mt-0.5',

@@ -17,6 +17,7 @@ test.afterEach(async ({ page }) => {
 test.describe('Filtros y selección por robustez', () => {
   test('F-H1 los filtros se pueden poner sobre cualquier métrica', async ({ page }) => {
     await page.goto('/#/build/new')
+    await page.getByText('Opciones avanzadas').click()
     await expect(page.getByText('Filtros por cualquier m\u00e9trica')).toBeVisible()
 
     // el filtro por defecto es PF mínimo
@@ -36,6 +37,7 @@ test.describe('Filtros y selección por robustez', () => {
 
   test('F-H2 el filtro estricto explica los requisitos de calificación', async ({ page }) => {
     await page.goto('/#/build/new')
+    await page.getByText('Opciones avanzadas').click()
     await expect(page.getByLabel(/exigir robustez estricta/i)).toBeChecked()
     await expect(page.getByText(/solo se guardan las que pasan todos los criterios/i)).toBeVisible()
     await expect(page.getByText(/OOS ≥ 30 operaciones/i)).toBeVisible()

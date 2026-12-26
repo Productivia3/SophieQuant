@@ -646,7 +646,7 @@ export function S16Projects() {
   const ok = statuses && statuses.length === pipeline.length && statuses.every(s => s.status === 'done')
 
   return (
-    <Page title="Proyectos" icon={<FolderKanban size={16} />}
+    <Page title="Proyectos guardados" icon={<FolderKanban size={16} />}
       actions={
         <Button variant="primary" loading={busy} disabled={!pipeline.length} onClick={run}>
           <Play size={14} aria-hidden /> Ejecutar workflow

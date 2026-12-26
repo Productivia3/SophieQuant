@@ -37,6 +37,7 @@ test.describe('Historial de análisis', () => {
 
   test('H-H3 el detalle de la estrategia muestra su historial', async ({ page }) => {
     await page.goto('/#/strategy/3')
+    await page.locator('summary', { hasText: 'Avanzado' }).first().click()
     const panel = page.getByRole('heading', { name: /historial de analisis de esta estrategia/i })
     await expect(panel).toBeVisible()
 

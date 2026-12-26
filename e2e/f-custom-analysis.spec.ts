@@ -17,6 +17,7 @@ test.afterEach(async ({ page }) => {
 test.describe('Custom Analysis', () => {
   test('CA-H1 la sección explica el contrato y no permite ejecutar sin script', async ({ page }) => {
     await page.goto('/#/strategy/3')
+    await page.locator('summary', { hasText: 'Avanzado' }).first().click()
     await expect(page.getByText(/analisis personalizado \(python\)/i)).toBeVisible()
     await expect(page.getByText(/--input/i).first()).toBeVisible()
     await expect(page.getByText(/--output/i).first()).toBeVisible()
@@ -31,6 +32,7 @@ test.describe('Custom Analysis', () => {
     // el ejemplo se puede abrir desde el repo: comprueba que el contrato esta
     // documentado y que el script de ejemplo existe en disco
     await page.goto('/#/strategy/3')
+    await page.locator('summary', { hasText: 'Avanzado' }).first().click()
     await expect(page.getByText(/replica\/custom-analysis\.md/)).toBeVisible()
   })
 })

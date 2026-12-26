@@ -274,6 +274,15 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   estrategia+configuración y versiones). Pendiente de H7: R5.4, compilar
   en MetaEditor y contrastar en Strategy Tester con ticks reales, que
   necesita el Windows de Jesús; sin eso no hay paridad demostrada.
+- **Punto aislado 2026-12-26 (sin reordenar el plan):** reorganización
+  visual aprobada por Jesús tras la comprobación de sencillez: menú en dos
+  niveles (camino normal visible, resto tras «Avanzado», sin perder
+  pantallas), apartado de Documentación en sencillo con glosario buscable,
+  ayuda contextual discreta («?» pequeño con explicación en el sitio y
+  «ver más» en letra pequeña) y Constructor/ficha en modo simple con lo
+  avanzado a un clic. Solo presentación: sin cambios de motor ni de valores
+  por defecto. La paridad con StrategyQuant queda como referencia, no como
+  objetivo; la sencillez se testea de verdad durante la Demo (H8).
 - **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
   solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
   8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador

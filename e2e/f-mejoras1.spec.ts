@@ -43,6 +43,7 @@ test.describe('Bloque de mejoras 1', () => {
 
   test('M1-H3 el detalle ofrece el perfil de riesgo con MAE, MFE y capital diario', async ({ page }) => {
     await page.goto('/#/strategy/3')
+    await page.locator('summary', { hasText: 'Avanzado' }).first().click()
     await expect(page.getByRole('heading', { name: /riesgo real/i })).toBeVisible()
     await expect(page.getByText(/MAE es lo peor que se puso la posicion/i)).toBeVisible()
     await expect(page.getByRole('button', { name: /calcular perfil de riesgo/i })).toBeVisible()

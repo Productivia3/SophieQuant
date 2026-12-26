@@ -430,7 +430,7 @@ export function S21DataManager() {
   }
 
   return (
-    <Page title="Gestor de datos" icon={<FileUp size={16} />}
+    <Page title="Importar datos" icon={<FileUp size={16} />}
       actions={
         <>
           <Button variant="ghost" loading={busy} onClick={() => void importar()}>

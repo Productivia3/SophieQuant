@@ -25,6 +25,7 @@ const routes = [
   { path: '/settings', name: 'Settings S23' },
   { path: '/analyzer', name: 'Analyzer S24' },
   { path: '/design', name: 'Design' },
+  { path: '/docs', name: 'Documentación S26' },
 ]
 
 test.beforeEach(async ({ page }) => {
@@ -52,7 +53,7 @@ test.describe('X-H1 navegaciÃ³n completa', () => {
 })
 
 test.describe('X-H2 accesibilidad (axe) en pantallas reales', () => {
-  const axeRoutes = ['/', '/build/new', '/bank', '/strategy/1', '/data', '/export']
+  const axeRoutes = ['/', '/build/new', '/bank', '/strategy/1', '/data', '/export', '/docs']
   for (const r of axeRoutes) {
     test(`axe 0 violaciones en ${r}`, async ({ page }) => {
       await page.goto('/#' + r)
@@ -66,6 +67,7 @@ test.describe('X-H2 accesibilidad (axe) en pantallas reales', () => {
 test.describe('X-otros', () => {
   test('X-E2 teclado: el formulario de generación es alcanzable y editable sin ratón', async ({ page }) => {
     await page.goto('/#/build/new')
+    await page.getByText('Opciones avanzadas').click()
     const target = page.getByRole('spinbutton', { name: 'Estrategias objetivo' })
     let focused = false
     for (let i = 0; i < 80 && !focused; i++) {

@@ -98,7 +98,7 @@ test.describe('S20 Datos', () => {
     await expect(page.getByRole('button', { name: /descargar m1|fuentes de datos/i })).toHaveCount(0)
     await page.getByRole('button', { name: /importar histórico/i }).click()
     await expect(page).toHaveURL(/\/#\/data-manager/)
-    await expect(page.getByRole('heading', { name: /gestor de datos/i })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /importar datos/i })).toBeVisible()
   })
 
   test('S20-E1 no muestra datos ficticios si falla un comando Tauri', async ({ page }) => {
