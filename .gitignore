@@ -43,8 +43,8 @@ coverage/
 *.qfn
 *.qfd
 # Ancladas a la raíz: sin la barra inicial, `data/` también capturaba
-# src/data/ y dejaba fuera src/data/parity.json, sin el que un clon
-# limpio no compila (pantalla S25 «Paridad»).
+# src/data/ y dejaba fuera src/data/ideas-futuras.json, sin el que
+# un clon limpio no compila (pantalla S25 «Ideas futuras»).
 /data/
 /datasets/
 

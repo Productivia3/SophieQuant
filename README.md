@@ -54,15 +54,19 @@ mágico.
 ## Estado
 
 El trabajo vive en la rama `dev`, con CI en GitHub Actions (build de interfaz,
-Playwright y tests de Rust en cada subida). Paridad medida con `parity.py`
-sobre 51 funcionalidades comparables con el producto de referencia:
+Playwright y tests de Rust en cada subida).
 
 | Métrica | Valor |
 | --- | --- |
-| Paridad de funcionalidades | **65,8 / 100** (68,8 dentro del alcance definido) |
-| Must-haves completos | **10 de 20** |
-| Tests Rust | **161 / 161** (2026-12-24) |
-| Tests end-to-end + accesibilidad (axe) | **120 / 120** (2026-12-24) |
+| Tests Rust | **166 / 166** (2026-12-26) |
+| Tests end-to-end + accesibilidad (axe) | **131 / 131** (2026-12-27) |
+
+La funcionalidad se copió del producto de referencia, pero el parecido con
+él no es un objetivo ni se mide con una cifra (decisión del 2026-12-27:
+funcionalidad sí, número no; la app se hace a gusto de su dueño). Lo que
+aquel programa tiene y SophieQuant aún no vive como lista de «Ideas
+futuras» en la propia app, tras «Avanzado», con una valoración de si
+encaja con una app sencilla.
 
 Ya están el motor compra/venta, el backtest sobre ticks, las reglas con
 máximo 3 condiciones y la robustez sin falsos PASS. Lo que **no** está
@@ -167,7 +171,7 @@ src-tauri/              motor en Rust
   schema.sql            esquema SQLite (13 tablas + migraciones)
 e2e/                    tests de interfaz con Playwright + axe
 replica/                documentación de trabajo: mapa de referencia, arquitectura,
-                        diseño, marca, paridad, registro de construcción
+                        diseño, marca, ideas futuras, registro de construcción
 .claude/skills/         el kit de herramientas con el que se construyó (recon,
                         arquitectura, diseño, build, test, backend, marca,
                         entrepreneur, diff): documenta el método, no el producto
@@ -190,7 +194,8 @@ en el cálculo.
 | `replica/e2e-report/` | Informe generado, se regenera con los tests. |
 
 La carpeta `replica/` **sí** se sube: es el mapa de referencia, la
-arquitectura, el sistema de diseño, la guía de marca, el informe de paridad y
+arquitectura, el sistema de diseño, la guía de marca, el análisis de
+referencia y
 el registro de construcción. Documenta el proceso completo, incluida la
 investigación de qué·echan de menos los usuarios y por qué este producto
 difiere.
@@ -221,8 +226,8 @@ ofrece garantías de rentabilidad.
 | `replica/design/` | Sistema de diseño: tokens, componentes, contraste |
 | `replica/brand.md` | Nombre, paleta, brief de logo, voz de marca |
 | `replica/entrepreneur/` | Investigación de usuarios: qué·echan de menos y por qué |
-| `replica/features.csv` | Matriz de 59 funcionalidades con su estado real |
-| `replica/parity.md` | Informe de paridad, layout y plan de evolución |
+| `replica/features.csv` | Matriz histórica de funcionalidades (foto de su día; la lista viva es «Ideas futuras» en la app) |
+| `replica/parity.md` | Análisis histórico frente al original (ya no se mide una cifra) |
 | `replica/export-verificacion.md` | Qué asume el export y cómo comprobar el EA en MetaTrader |
 | `replica/custom-analysis.md` | Contrato de los scripts de Python (Custom Analysis) |
 | `replica/build-log.md` | Registro de todo el trabajo, fase a fase |

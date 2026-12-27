@@ -24,7 +24,7 @@ test.describe('Menú en dos niveles', () => {
       await expect(nav.getByRole('link', { name: label })).toBeVisible()
     }
     // lo avanzado no se ve hasta desplegar, pero no ha desaparecido
-    await expect(nav.getByRole('link', { name: 'Paridad' })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'Ideas futuras' })).toHaveCount(0)
     await expect(nav.getByRole('link', { name: 'Sistema de diseño' })).toHaveCount(0)
     const avanzado = nav.getByRole('button', { name: /avanzado/i })
     await expect(avanzado).toHaveAttribute('aria-expanded', 'false')
@@ -32,15 +32,15 @@ test.describe('Menú en dos niveles', () => {
     await expect(avanzado).toHaveAttribute('aria-expanded', 'true')
     for (const label of ['Retesteo', 'Refinador', 'Optimizador', 'Matriz WF', 'Monte Carlo',
       'Robustez (SPP/Perf)', 'Proyectos guardados', 'Cartera', 'Laboratorio',
-      'Importar datos', 'Paridad', 'Sistema de diseño', 'Ajustes']) {
+      'Importar datos', 'Ideas futuras', 'Sistema de diseño', 'Ajustes']) {
       await expect(nav.getByRole('link', { name: label })).toBeVisible()
     }
   })
 
   test('entrar en una pantalla avanzada despliega el menú solo', async ({ page }) => {
-    await page.goto('/#/diff')
+    await page.goto('/#/ideas')
     const nav = page.getByRole('navigation', { name: 'Módulos' })
-    await expect(nav.getByRole('link', { name: 'Paridad' })).toBeVisible()
+    await expect(nav.getByRole('link', { name: 'Ideas futuras' })).toBeVisible()
   })
 })
 
@@ -135,5 +135,26 @@ test.describe('Simple por defecto', () => {
     await page.locator('summary', { hasText: 'Avanzado' }).first().click()
     await expect(page.getByText('Sharpe por operacion')).toBeVisible()
     await expect(page.getByText(/analisis personalizado \(python\)/i)).toBeVisible()
+  })
+})
+
+test.describe('Ideas futuras (antes Paridad)', () => {
+  test('lista de ideas con encaje y sin ninguna cifra de paridad', async ({ page }) => {
+    await page.goto('/#/ideas')
+    await expect(page.getByRole('heading', { name: 'Ideas futuras' })).toBeVisible()
+    await expect(page.getByText(/no es una nota, no es un objetivo/i)).toBeVisible()
+    // ideas con para qué sirve y valoración de encaje
+    await expect(page.getByText('Generación aleatoria clásica')).toBeVisible()
+    await expect(page.getByText(/probar combinaciones al azar sin evolución/i)).toBeVisible()
+    await expect(page.getByText('encaja', { exact: true }).first()).toBeVisible()
+    await expect(page.getByText(/probablemente sobra por complejidad/i).first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Diseñar estrategias' })).toBeVisible()
+    // fuera la cifra: ni porcentaje de paridad, ni must-haves, ni nota /100
+    await expect(page.getByText(/paridad total|must-haves|dentro del alcance/i)).toHaveCount(0)
+    await expect(page.getByText(/\/100/)).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Paridad' })).toHaveCount(0)
+
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
   })
 })

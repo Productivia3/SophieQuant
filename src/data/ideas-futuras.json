@@ -1,0 +1,189 @@
+{
+  "grupos": [
+    {
+      "grupo": "Datos",
+      "ideas": [
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "sin hacer",
+          "motivo": "Hoy el usuario trae sus datos y se quedan en su ordenador; descargar de fuera añade red, cuentas y dudas de calidad.",
+          "nombre": "Descargar datos desde la app",
+          "para_que": "Traer histórico de un proveedor externo sin pasar por MT5."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "El uso actual es MT5 y divisas; las acciones traen horarios, dividendos y huecos distintos.",
+          "nombre": "Datos de acciones",
+          "para_que": "Probar estrategias sobre acciones, no solo divisas y CFD."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "parcial",
+          "motivo": "Útil solo si aparece un formato concreto que haga falta; cada formato nuevo hay que validarlo.",
+          "nombre": "Más formatos de importación y exportación",
+          "para_que": "Aceptar ficheros de otros proveedores y datos de fin de día, además de CSV y ticks MT5."
+        }
+      ]
+    },
+    {
+      "grupo": "Diseñar estrategias",
+      "ideas": [
+        {
+          "encaje": "encaja",
+          "estado": "parcial",
+          "motivo": "Es una opción más tras «Opciones avanzadas» y sirve de contraste frente a la evolución.",
+          "nombre": "Generación aleatoria clásica",
+          "para_que": "Probar combinaciones al azar sin evolución, como modo de búsqueda separado."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "parcial",
+          "motivo": "Amplía la exploración, pero hay que vigilar que cada plantilla siga con máximo 3 condiciones.",
+          "nombre": "Plantillas por bloques",
+          "para_que": "Partir de esqueletos de estrategia más variados, con piezas que se rellenan al azar."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "parcial",
+          "motivo": "Cada indicador nuevo debe explicarse en la Documentación y exportarse igual a MT5.",
+          "nombre": "Catálogo de indicadores más amplio",
+          "para_que": "Más indicadores donde elegir al montar las condiciones de entrada."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Se acerca a programar dentro de la app, justo lo que se quiere evitar.",
+          "nombre": "Bloques personalizados",
+          "para_que": "Crear piezas propias reutilizables para las reglas, en vez de solo el catálogo cerrado."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "El editor actual ya edita la regla sin código; un lienzo grande es otra app dentro de la app.",
+          "nombre": "Editor visual de bloques",
+          "para_que": "Montar la regla arrastrando bloques en un lienzo, sin escribir código."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Cuesta explicarla en sencillo y contrastarla con MT5; el máximo de 3 condiciones ya controla el exceso.",
+          "nombre": "Lógica difusa",
+          "para_que": "Condiciones con grados («casi sobrecomprado») en vez de sí o no."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "sin hacer",
+          "motivo": "Potente, pero multiplica datos, costes y formas de equivocarse; el retesteo multi-mercado ya cubre parte.",
+          "nombre": "Estrategias de varios mercados o timeframes a la vez",
+          "para_que": "Que una misma estrategia mire dos símbolos o dos timeframes antes de entrar."
+        }
+      ]
+    },
+    {
+      "grupo": "Entradas, salidas y gestión",
+      "ideas": [
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "parcial",
+          "motivo": "Compra, venta, stop, objetivo y trailing ya están; lo demás debe ganarse su sitio en la Demo.",
+          "nombre": "Más tipos de entrada y de salida",
+          "para_que": "Combinar más formas de entrar y de cerrar, por ejemplo salidas por partes."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "sin hacer",
+          "motivo": "Cambia mucho el resultado y hay que probarlo igual en backtest, ticks y MT5.",
+          "nombre": "Gestión avanzada de la posición",
+          "para_que": "Cerrar por tramos, mover el stop por etapas o añadir a la posición ganadora."
+        },
+        {
+          "encaje": "encaja",
+          "estado": "parcial",
+          "motivo": "La pestaña actual es orientativa; hacerlo con el motor daría cifras en las que confiar.",
+          "nombre": "Simulador de gestión del dinero con el motor real",
+          "para_que": "Ver qué pasaría con distintos tamaños de posición usando el mismo motor de las pruebas."
+        }
+      ]
+    },
+    {
+      "grupo": "Probar y guardar",
+      "ideas": [
+        {
+          "encaje": "encaja",
+          "estado": "parcial",
+          "motivo": "No se ve en pantalla; solo hace falta si el volumen real lo pide.",
+          "nombre": "Banco para millones de pruebas",
+          "para_que": "Guardar y filtrar muchísimas más estrategias sin que la app se resienta."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "parcial",
+          "motivo": "Los proyectos ya encadenan pasos con lista; el lienzo es presentación cara.",
+          "nombre": "Proyectos con lienzo de pasos",
+          "para_que": "Encadenar generar, filtrar y robustez arrastrando pasos en un lienzo visual."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Concepto nuevo que explicar y datos que MT5 no siempre da igual.",
+          "nombre": "Perfil de volumen y de mercado",
+          "para_que": "Ver en qué precios se ha negociado más para decidir entradas."
+        }
+      ]
+    },
+    {
+      "grupo": "Exportar y plataforma",
+      "ideas": [
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Decisión tomada: solo MT5. Cada plataforma es otro exportador que mantener y contrastar.",
+          "nombre": "Exportar a otras plataformas",
+          "para_que": "Generar código para NinjaTrader, TradeStation, MultiCharts o JForex, además de MT5."
+        },
+        {
+          "encaje": "encaja si se esconde en avanzado",
+          "estado": "parcial",
+          "motivo": "De momento solo Windows; se valoraría más adelante si hace falta.",
+          "nombre": "Versiones para Mac y Linux",
+          "para_que": "Usar la app fuera de Windows."
+        }
+      ]
+    },
+    {
+      "grupo": "Probablemente sobra",
+      "ideas": [
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "La Documentación y la ayuda discreta cubren explicar; un chat añade coste y respuestas sin contrastar.",
+          "nombre": "Asistente de IA dentro de la app",
+          "para_que": "Un chat con créditos para pedir estrategias o explicaciones."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Es una herramienta personal, no un producto publicable.",
+          "nombre": "Publicar y vender estrategias",
+          "para_que": "Subir estrategias a un mercado de terceros."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "Uso personal: sin licencias ni funciones bloqueadas.",
+          "nombre": "Licencias por niveles",
+          "para_que": "Bloquear funciones según el plan pagado."
+        },
+        {
+          "encaje": "probablemente sobra por complejidad",
+          "estado": "sin hacer",
+          "motivo": "La Documentación de la app es el sitio de aprender, en sencillo y gratis.",
+          "nombre": "Paquete de formación",
+          "para_que": "Libro, curso y estrategias de ejemplo de pago."
+        }
+      ]
+    }
+  ],
+  "nota": "Funcionalidades que el programa de referencia tiene y SophieQuant aún no, o solo en parte. Es una lista de ideas para el futuro, no una nota ni un objetivo: la app se hace a gusto de Jesús y la sencillez manda. Decisión del 2026-12-27: funcionalidad sí, número no."
+}

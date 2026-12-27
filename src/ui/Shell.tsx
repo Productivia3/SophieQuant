@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Database, Wand2, LibraryBig, RefreshCw,
   ArrowUpNarrowWide as ImproveIcon, SlidersHorizontal, Columns3, Workflow,
   Boxes, BarChart3, Import, Settings, FlaskConical, Activity,
-  Download, Repeat, FileDown, GitCompareArrows, Menu, X, BookOpen, ChevronDown,
+  Download, Repeat, FileDown, Lightbulb, Menu, X, BookOpen, ChevronDown,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
@@ -33,7 +33,7 @@ const advancedItems = [
   { to: '/portfolio', label: 'Cartera', icon: Boxes },
   { to: '/analyzer', label: 'Laboratorio', icon: BarChart3 },
   { to: '/data-manager', label: 'Importar datos', icon: Import },
-  { to: '/diff', label: 'Paridad', icon: GitCompareArrows },
+  { to: '/ideas', label: 'Ideas futuras', icon: Lightbulb },
   { to: '/design', label: 'Sistema de diseño', icon: Download },
   { to: '/settings', label: 'Ajustes', icon: Settings },
 ]
@@ -182,7 +182,7 @@ export function Shell() {
             <Route path="/data-manager" element={<S21DataManager />} />
             <Route path="/export" element={<S22Export />} />
             <Route path="/design" element={<DesignPage />} />
-            <Route path="/diff" element={<S25Diff />} />
+            <Route path="/ideas" element={<S25IdeasFuturas />} />
             <Route path="/settings" element={<S23Settings />} />
             <Route path="/analyzer" element={<S24Analyzer />} />
             <Route path="/docs" element={<S26Docs />} />
@@ -208,7 +208,7 @@ import { S01Dashboard, S02BuildConfig, S03BuildRun, S04Bank, S05Strategy, S06Cha
   S07Editor, S08Retester, S09Improver, S10Optimizer, S11Opt3D, S12WfMatrix,
   S13MonteCarlo, S14Robustness, S15OptProfile, S16Projects, S18Portfolio,
   S19PortfolioResults, S20Data,
-  S21DataManager, S22Export, S23Settings, S24Analyzer, S25Diff, DesignPage } from '../pages'
+  S21DataManager, S22Export, S23Settings, S24Analyzer, S25IdeasFuturas, DesignPage } from '../pages'
 import { S26Docs } from '../pages/docs'
 import { EmptyState } from '../components/EmptyState'
 export function NotFound() {

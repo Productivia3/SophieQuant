@@ -183,8 +183,9 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
 
 ### Orden interno por hito
 
-- **H0:** revisión del parche por Jesús y comparación con su
-  `src/data/parity.json` local de Windows; decisión D1 de push/PR; primera
+- **H0:** revisión del parche por Jesús (la comparación con su
+  `src/data/parity.json` local quedó sin objeto el 2026-12-27, al
+  retirarse la cifra); decisión D1 de push/PR; primera
   ejecución del CI; actualización del README (cifras 94/116 y alcance
   Windows/MT5). MT4 ya retirado por D4.
 - **H1:** repetir C5, C6 y C7 en Tauri/Windows con perfil QA (R0.3); retest
@@ -302,8 +303,17 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   ayuda contextual discreta («?» pequeño con explicación en el sitio y
   «ver más» en letra pequeña) y Constructor/ficha en modo simple con lo
   avanzado a un clic. Solo presentación: sin cambios de motor ni de valores
-  por defecto. La paridad con StrategyQuant queda como referencia, no como
-  objetivo; la sencillez se testea de verdad durante la Demo (H8).
+  por defecto. La sencillez se testea de verdad durante la Demo (H8).
+- **Punto aislado 2026-12-27 (sin reordenar el plan):** decisión de Jesús:
+  la paridad con StrategyQuant no le interesa ni como referencia ni como
+  número; quería copiar la funcionalidad y, teniéndola, la app se hace a
+  su gusto. La pantalla «Paridad» pasa a «Ideas futuras» (tras
+  «Avanzado»): solo las funcionalidades que el original tiene y
+  SophieQuant aún no, o en parte, con para qué sirven y si encajan con
+  una app sencilla. Fuera la cifra, `src/data/parity.json` y su
+  generador; la fuente es `src/data/ideas-futuras.json`, editada a mano.
+  La paridad con MT5 (backtest vs Strategy Tester) es otra cosa y sigue
+  en H4/H7.
 - **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
   solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
   8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador

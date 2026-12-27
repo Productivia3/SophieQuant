@@ -22,6 +22,12 @@ El propietario del producto debe aprobar cambios del alcance, umbrales de MT5,
 criterios de Demo y excepciones al gate final. Desarrollo/QA prepara y registra
 la evidencia.
 
+Nota 2026-12-27: la paridad con StrategyQuant deja de medirse (decisión de
+Jesús: funcionalidad sí, número no). La pantalla «Paridad» es ahora «Ideas
+futuras», una lista sin cifra de funcionalidades que el original tiene y
+SophieQuant aún no. Ningún requisito de esta matriz depende de aquella
+cifra; la paridad con MT5 (R2.5–R2.7) sigue como estaba.
+
 | ID | Requisito de aceptación | Evidencia automatizada | Evidencia manual / plataforma | Estado inicial Fase 0 |
 |---|---|---|---|---|
 | R0.1 | Matriz única de alcance, estado y pruebas | Esta matriz + `replica/test-plan.md` | `PRUEBAS_MANUALES.md` | Parcial: matriz creada; falta auditoría funcional completa |

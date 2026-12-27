@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import {
   Play, Pause, Square, Database, Download, Wand2, ChevronRight, FileCode2,
-  AlertTriangle, Info, LibraryBig, GitCompareArrows,
+  AlertTriangle, Info, LibraryBig, Lightbulb,
   ArrowDown, ArrowUp, ArrowUpDown,
 } from 'lucide-react'
 import { api, onBuildEvent } from '../lib/api'
@@ -1274,82 +1274,53 @@ export function DesignPage() {
 export { S08Retester, S09Improver, S10Optimizer, S11Opt3D, S14Robustness, S16Projects, S18Portfolio } from './phase3'
 export { S15OptProfile, S19PortfolioResults, S21DataManager, S23Settings, S24Analyzer } from './phase4'
 
-/* ───────────────────────── S25 · Paridad ────────────────────────────
-   Datos de replica/features.csv medidos con parity.py (+ layout de
-   imgdiff.py). El JSON se versiona y se regenera con:
-   python3 scripts/generar-paridad.py  */
-import parity from '../data/parity.json'
+/* ───────────────────── S25 · Ideas futuras ──────────────────────
+   Funcionalidades que el programa de referencia tiene y SophieQuant aún
+   no, o solo en parte. Sin cifra: es una lista de ideas para el futuro,
+   no una nota ni un objetivo (decisión de Jesús, 2026-12-27:
+   funcionalidad sí, número no). La fuente se edita a mano en
+   src/data/ideas-futuras.json. */
+import ideasFuturas from '../data/ideas-futuras.json'
 
-const tone = (score: number): 'pass' | 'fail' | 'neutral' =>
-  score >= 80 ? 'pass' : score >= 60 ? 'neutral' : 'fail'
+const encajeTone = (encaje: string): 'pass' | 'running' | 'pending' =>
+  encaje === 'encaja' ? 'pass' : encaje.includes('avanzado') ? 'running' : 'pending'
 
-export const S25Diff = () => (
-  <Page title="Paridad con el original" icon={<GitCompareArrows size={16} />}>
+export const S25IdeasFuturas = () => (
+  <Page title="Ideas futuras" icon={<Lightbulb size={16} />}>
     <div className="space-y-4 p-4">
       <section className="rounded-md border border-border bg-surface p-3">
-        <h2 className="mb-2 text-sm font-semibold text-muted">Puntuación global</h2>
-        <div className="grid gap-3 md:grid-cols-4">
-          <StatCard label="Paridad total" value={parity.paridad_global} unit="/100" tone={tone(parity.paridad_global)} />
-          <StatCard label="Dentro del alcance" value={parity.paridad_alcance} unit="/100" tone={tone(parity.paridad_alcance)} />
-          <StatCard label="Must-haves" value={`${parity.must_haves.hechos}/${parity.must_haves.total}`} />
-          <StatCard label="Layout (Retesteo)" value={parity.layout.puntuacion} unit="/100" tone="fail" />
-        </div>
-        <p className="mt-3 text-xs text-muted">
-          Medido el {parity.fecha} por {parity.generado_por} sobre {parity.funciones_contadas} funciones
-          comparables. «Dentro del alcance» excluye lo que decidiste aplazar (descargas de feeds
-          externos y licencias por tiers). El layout usa como referencia un recorte de la captura
-          pública de la web del original: es orientativo, no una medida de calidad.
+        <p className="text-sm text-text">
+          Cosas que el programa de referencia sabe hacer y SophieQuant todavía no,
+          o solo en parte. Es una lista de ideas por si algún día apetece ampliar:
+          no es una nota, no es un objetivo y nada de esto está prometido.
+          La app se hace a tu gusto y la sencillez manda.
+        </p>
+        <p className="mt-2 text-xs text-muted">
+          Cada idea dice para qué sirve y si encaja con una app sencilla.
+          Lo que ya funciona no aparece aquí; eso está explicado en la{' '}
+          <Link to="/docs" className="underline">Documentación</Link>.
         </p>
       </section>
 
-      <section className="rounded-md border border-border bg-surface p-3">
-        <h2 className="mb-2 text-sm font-semibold text-muted">Cadena de validación (lo que usas de verdad)</h2>
-        <div className="grid gap-1 md:grid-cols-2">
-          {parity.cadena_validacion.map(c => (
-            <div key={c.paso} className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-sm hover:bg-surface-raised">
-              <span className="text-text">{c.paso}</span>
-              <Badge tone={c.estado === 'real' ? 'pass' : 'pending'} label={c.estado === 'real' ? 'real' : 'parcial'} />
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="rounded-md border border-border bg-surface p-3">
-        <h2 className="mb-2 text-sm font-semibold text-muted">Áreas por puntuación (más débil primero)</h2>
-        <ul className="space-y-1">
-          {parity.areas.map(a => (
-            <li key={a.area} className="flex items-center gap-3 text-sm">
-              <span className="w-40 shrink-0 text-muted">{a.area}</span>
-              <span className="h-1.5 flex-1 overflow-hidden rounded-pill bg-surface-raised">
-                <span className="block h-full rounded-pill bg-accent" style={{ width: `${a.score}%` }} />
-              </span>
-              <span className="w-14 shrink-0 text-right font-mono text-xs text-text">{a.score}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="rounded-md border border-border bg-surface p-3">
-        <h2 className="mb-2 text-sm font-semibold text-muted">Pendientes de prioridad must</h2>
-        <ul className="space-y-2">
-          {parity.pendientes_must.map(m => (
-            <li key={m.feature} className="text-sm">
-              <div className="flex items-center gap-2">
-                <Badge tone={m.clone === 'no' ? 'fail' : 'pending'} label={m.clone === 'no' ? 'sin hacer' : 'parcial'} />
-                <span className="text-text">{m.feature}</span>
-              </div>
-              {m.notes && <p className="mt-0.5 pl-1 text-xs text-muted">{m.notes}</p>}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="rounded-md border border-border bg-surface p-3">
-        <h2 className="mb-2 text-sm font-semibold text-muted">Fuera de alcance por decisión (no computan)</h2>
-        <ul className="list-inside list-disc text-sm text-muted">
-          {parity.fuera_de_alcance.map(f => <li key={f}>{f}</li>)}
-        </ul>
-      </section>
+      {ideasFuturas.grupos.map(g => (
+        <section key={g.grupo} className="rounded-md border border-border bg-surface p-3">
+          <h2 className="mb-2 text-sm font-semibold text-muted">{g.grupo}</h2>
+          <ul className="space-y-3">
+            {g.ideas.map(idea => (
+              <li key={idea.nombre} className="text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-text">{idea.nombre}</span>
+                  <Badge tone={idea.estado === 'parcial' ? 'running' : 'pending'}
+                    label={idea.estado === 'parcial' ? 'parcial' : 'sin hacer'} />
+                  <Badge tone={encajeTone(idea.encaje)} label={idea.encaje} />
+                </div>
+                <p className="mt-0.5 text-text">{idea.para_que}</p>
+                <p className="mt-0.5 text-xs text-muted">{idea.motivo}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   </Page>
 )
