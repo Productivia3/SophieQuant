@@ -64,6 +64,7 @@ fn main() {
             commands::run_project,
             commands::get_strategy_chart,
             commands::export_dataset,
+            commands::save_mq5_file,
             commands::run_opt_profile,
             commands::get_strategy_verdicts,
             commands::compute_strategy_verdicts,

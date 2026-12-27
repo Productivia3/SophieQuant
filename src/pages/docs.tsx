@@ -19,7 +19,7 @@ const flujo = [
   },
   {
     titulo: '4. Exportar',
-    texto: 'Exportar genera el código del EA para MetaTrader 5 con su identidad: número mágico propio, símbolo y timeframe esperados y huella de la estrategia. Lo copias, lo guardas como archivo .mq5, lo compilas en MetaEditor y lo pruebas en el Strategy Tester con ticks reales antes de fiarte.',
+    texto: 'Exportar genera el código del EA para MetaTrader 5 con su identidad: número mágico propio, símbolo y timeframe esperados y huella de la estrategia. Con el botón «Guardar .mq5» lo guardas directamente como archivo, sin copiar y pegar; luego lo compilas en MetaEditor y lo pruebas en el Strategy Tester con ticks reales antes de fiarte.',
   },
   {
     titulo: '5. Demo',
@@ -150,7 +150,7 @@ export function S26Docs() {
           <h2 className="mb-2 text-base font-semibold">Exportar a MT5 y compilar en MetaEditor</h2>
           <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
             <li>En Exportar, elige la estrategia y genera el código. Revisa la identidad: número mágico, símbolo y timeframe esperados y huella.</li>
-            <li>Copia el código y guárdalo como archivo <span className="font-mono">.mq5</span> en la carpeta de expertos de tu MT5.</li>
+            <li>Pulsa «Guardar .mq5» y guarda el archivo en la carpeta de expertos de tu MT5, sin copiar y pegar. El nombre ya lleva estrategia, símbolo, timeframe y compra o venta.</li>
             <li>Ábrelo en MetaEditor y compila: debe dar 0 errores. Anota cualquier aviso y pásalo antes de seguir.</li>
             <li>Colócalo en el símbolo y timeframe indicados, con los inputs por defecto. Si tu broker usa sufijo (por ejemplo <span className="font-mono">GBPUSD.r</span>), ajusta el símbolo esperado al nombre exacto. No lo coloques dos veces en el mismo símbolo: compartirían número mágico.</li>
             <li>Strategy Tester con ticks reales, mismo periodo y balance inicial que el backtest. Compara operaciones y beneficio: deben parecerse, no ser idénticos al céntimo.</li>

@@ -967,6 +967,44 @@ export const api = {
   },
 
   /**
+   * Guarda el EA generado como fichero .mq5, sin copiar/pegar.
+   * En escritorio abre el diálogo nativo de guardar y el motor escribe el
+   * fichero en la ruta elegida; devuelve null si el usuario cancela.
+   * En el navegador descarga el fichero con el mismo nombre.
+   */
+  async saveMq5File(
+    code: string,
+    fileName: string,
+  ): Promise<{ fileName: string; filePath: string | null; bytes: number } | null> {
+    if (!code.trim()) throw new Error('No hay código generado que guardar.')
+    if (isTauri()) {
+      const { save } = await import('@tauri-apps/plugin-dialog')
+      const destinationPath = await save({
+        defaultPath: fileName,
+        filters: [{ name: 'Experto de MetaTrader 5', extensions: ['mq5'] }],
+      })
+      if (!destinationPath) return null
+      const result = await realStrict<{ fileName: string; filePath: string; bytes: number }>(
+        'save_mq5_file', { destinationPath, code })
+      if (!result) throw new Error('El motor no devolvió la confirmación del guardado.')
+      return result
+    }
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+    return { fileName, filePath: null, bytes: blob.size }
+  },
+
+  /**
    * Compatibilidad: guarda una plantilla histórica y recalcula. El editor
    * actual usa saveStrategyRule con la regla común de hasta 3 condiciones.
    */

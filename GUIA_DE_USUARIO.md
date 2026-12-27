@@ -365,16 +365,17 @@ en esta versión; no lo uses como importador general de datos de mercado.
 4. Pulsa **Generar código**.
 5. Lee la sección **Verificación antes de fiarte del EA**. Revisa sus supuestos,
    parámetros y checklist.
-6. Copia el código mostrado y guárdalo manualmente desde el Bloc de notas
-   con extensión `.mq5`. En el Bloc de notas, elige **Guardar como tipo:
-   Todos los archivos** para evitar que se añada `.txt` al final.
-7. Abre MetaTrader 5 y su MetaEditor, coloca el archivo en la carpeta
-   `MQL5\Experts`, compílalo y pruébalo con el probador de estrategias.
+6. Pulsa **Guardar .mq5**: la app guarda el EA directamente como archivo
+   `.mq5`, sin copiar y pegar. Elige la carpeta `MQL5\Experts` de tu MT5.
+   Como alternativa discreta queda **Copiar código**, por si prefieres
+   guardarlo a mano.
+7. Abre MetaTrader 5 y su MetaEditor, compila el archivo y pruébalo con el
+   probador de estrategias.
 8. Compara las operaciones y resultados con el backtest. Si no coinciden,
    detente e investiga la diferencia. Prueba después en demo.
 
-SophieQuant muestra el código para que lo copies y lo guardes manualmente; no
-lo instala en MetaTrader ni lo activa en tu cuenta.
+SophieQuant guarda el archivo donde tú le digas; no lo instala en MetaTrader
+ni lo activa en tu cuenta.
 
 El motor tiene tres plantillas disponibles y genera estrategias solo de compra
 (largas) en esta versión. Los costes, el tamaño de posición y otros supuestos

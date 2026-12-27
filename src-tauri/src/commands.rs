@@ -2667,6 +2667,40 @@ pub fn export_dataset(state: State<AppState>, data_file_id: i64, format: String,
     }))
 }
 
+fn save_mq5_file_en(destination: &std::path::Path, code: &str) -> Result<i64, String> {
+    if code.trim().is_empty() {
+        return Err("no hay código generado que guardar".into());
+    }
+    let extension_ok = destination
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("mq5"))
+        .unwrap_or(false);
+    if !extension_ok {
+        return Err("el fichero del EA debe terminar en .mq5".into());
+    }
+    // el contenido guardado es exactamente el EA generado, sin tocar ni un byte
+    std::fs::write(destination, code).map_err(|e| e.to_string())?;
+    let bytes = std::fs::metadata(destination).map_err(|e| e.to_string())?.len();
+    i64::try_from(bytes).map_err(|e| e.to_string())
+}
+
+/// Guarda el EA generado en la ruta que el usuario eligió en el diálogo
+/// nativo de guardar (botón «Guardar .mq5»): sin copiar/pegar.
+#[tauri::command]
+pub fn save_mq5_file(destination_path: String, code: String) -> Result<serde_json::Value, String> {
+    let destination = std::path::Path::new(&destination_path);
+    let bytes = save_mq5_file_en(destination, &code)?;
+    let file_name = destination.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("la ruta de destino no contiene un nombre de archivo válido")?;
+    Ok(serde_json::json!({
+        "fileName": file_name,
+        "filePath": destination_path,
+        "bytes": bytes,
+    }))
+}
+
 #[tauri::command(async)]
 pub fn run_opt_profile(state: State<AppState>, strategy_id: i64) -> Result<serde_json::Value, String> {
     // (el registro del historial se anade al final de la funcion)
@@ -2724,6 +2758,21 @@ mod tests {
         assert_eq!(Qfn::read(&qfd).unwrap().len(), bars.len());
         assert_eq!(qfd_bytes as u64, std::fs::metadata(&qfd).unwrap().len());
         assert!(export_dataset_file(&src, &dir.join("bad.bin"), "bin").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn guardar_mq5_escribe_el_ea_exacto_y_rechaza_lo_demas() {
+        let dir = std::env::temp_dir().join(format!("qf_mq5_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let destino = dir.join("Estrategia_GBPUSD_H1_Compra.mq5");
+        let codigo = "// EA de prueba\nvoid OnTick() {}\n";
+        let bytes = save_mq5_file_en(&destino, codigo).unwrap();
+        assert_eq!(std::fs::read_to_string(&destino).unwrap(), codigo);
+        assert_eq!(bytes as usize, codigo.len());
+        // ni extensión equivocada ni código vacío
+        assert!(save_mq5_file_en(&dir.join("ea.txt"), codigo).is_err());
+        assert!(save_mq5_file_en(&dir.join("ea.mq5"), "  \n").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

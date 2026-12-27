@@ -51,4 +51,37 @@ test.describe('F08 export', () => {
     await expect(page.getByText(/archivo \.mq5/)).toBeVisible()
     await expect(page.getByText(/\.mq4/)).toHaveCount(0)
   })
+
+  test('F08-H2 «Guardar .mq5» descarga el EA exacto con nombre seguro', async ({ page }) => {
+    await page.goto('/#/export')
+    await page.locator('li button').first().click()
+    await page.getByRole('button', { name: /generar código/i }).click()
+    await expect(page.locator('pre')).toBeVisible({ timeout: 10_000 })
+    const code = await page.locator('pre').textContent()
+    expect(code).toBeTruthy()
+
+    // copiar queda como alternativa secundaria discreta
+    await expect(page.getByRole('button', { name: /copiar código/i })).toBeVisible()
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: /guardar \.mq5/i }).click(),
+    ])
+    // nombre seguro: sin espacios ni caracteres problemáticos, termina en .mq5
+    // y lleva símbolo, timeframe y compra/venta
+    const nombre = download.suggestedFilename()
+    expect(nombre).toMatch(/^[A-Za-z0-9_-]+\.mq5$/)
+    expect(nombre).toMatch(/_(Compra|Venta)\.mq5$/)
+
+    const ruta = await download.path()
+    expect(ruta).toBeTruthy()
+    const fs = await import('node:fs')
+    // el fichero guardado es exactamente el EA generado
+    expect(fs.readFileSync(ruta!, 'utf-8')).toBe(code)
+
+    await expect(page.getByRole('status')).toContainText(/Descargado .*\.mq5/)
+
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
+  })
 })

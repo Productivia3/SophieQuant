@@ -41,13 +41,15 @@ test.describe('Verificación del export', () => {
     expect(a11y.violations).toEqual([])
   })
 
-  test('X-H2 el codigo se copia y guarda manualmente, sin prometer guardado nativo', async ({ page }) => {
+  test('X-H2 el EA se guarda con «Guardar .mq5», sin copiar/pegar', async ({ page }) => {
     await page.goto('/#/export')
     await page.locator('li button').first().click()
     await page.getByRole('button', { name: /generar código/i }).click()
     await expect(page.locator('pre')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByRole('button', { name: /guardar fichero/i })).toHaveCount(0)
-    await expect(page.getByText(/copia el código y guárdalo como archivo/i)).toBeVisible()
+    await expect(page.getByRole('button', { name: /guardar \.mq5/i })).toBeVisible()
+    await expect(page.getByText(/sin copiar y pegar/i)).toBeVisible()
+    // copiar queda como alternativa secundaria
+    await expect(page.getByRole('button', { name: /copiar código/i })).toBeVisible()
   })
 
 })

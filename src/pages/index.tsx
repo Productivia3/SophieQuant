@@ -6,6 +6,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpDown,
 } from 'lucide-react'
 import { api, onBuildEvent } from '../lib/api'
+import { nombreFicheroMq5 } from '../lib/exportFile'
 import type {
   BuildRec, BuildStatus, DataFileRec, Platform, StrategyRec, TickBacktestResult, Timeframe,
 } from '../lib/types'
@@ -1101,12 +1102,23 @@ export function S22Export() {
   const [verif, setVerif] = useState<ExportVerificacion | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [guardado, setGuardado] = useState<string | null>(null)
+  const [guardando, setGuardando] = useState(false)
 
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 
+  const ficheroMq5 = sel
+    ? nombreFicheroMq5({
+      nombre: sel.name,
+      simbolo: verif?.simbolo || sel.symbol || symName(sel.symbolId),
+      timeframe: verif?.timeframe || sel.timeframe,
+      direccion: sel.direction,
+    })
+    : null
+
   async function generate() {
     if (!sel) return
-    setBusy(true); setCode(null); setVerif(null); setError(null)
+    setBusy(true); setCode(null); setVerif(null); setError(null); setGuardado(null)
     try {
       const out = await api.exportStrategy(sel.id, platform)
       setCode(out.code)
@@ -1115,6 +1127,33 @@ export function S22Export() {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function guardarMq5() {
+    if (!code || !ficheroMq5) return
+    setGuardando(true); setError(null)
+    try {
+      const r = await api.saveMq5File(code, ficheroMq5)
+      if (r) {
+        setGuardado(r.filePath
+          ? `Guardado como ${r.fileName} en ${r.filePath}. Ábrelo en MetaEditor y compílalo: debe dar 0 errores.`
+          : `Descargado ${r.fileName}. Ábrelo en MetaEditor y compílalo: debe dar 0 errores.`)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  async function copiarCodigo() {
+    if (!code) return
+    try {
+      await navigator.clipboard.writeText(code)
+      setGuardado('Código copiado. Pégalo en un archivo .mq5 si prefieres guardarlo a mano.')
+    } catch {
+      setError('No se pudo copiar automáticamente; selecciona el código y cópialo a mano.')
     }
   }
 
@@ -1132,7 +1171,7 @@ export function S22Export() {
                   <li key={r.id}>
                     <button
                       className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-surface-raised ${sel?.id === r.id ? 'bg-surface-raised' : ''}`}
-                      onClick={() => { setSel(r); setCode(null); setVerif(null); setError(null) }}
+                      onClick={() => { setSel(r); setCode(null); setVerif(null); setError(null); setGuardado(null) }}
                       aria-pressed={sel?.id === r.id}>
                       <span className="flex-1 truncate">{r.name}</span>
                       <span className="font-mono text-xs text-muted">{fmtMoney(r.lastRun?.metrics?.netProfit)}</span>
@@ -1203,9 +1242,22 @@ export function S22Export() {
                   </p>
                 </div>
               )}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button variant="primary" loading={guardando} onClick={guardarMq5}>
+                  <Download size={14} aria-hidden /> Guardar .mq5
+                </Button>
+                <Button variant="ghost" size="sm" onClick={copiarCodigo}>
+                  Copiar código
+                </Button>
+                {ficheroMq5 && (
+                  <span className="font-mono text-xs text-muted">{ficheroMq5}</span>
+                )}
+              </div>
               <p className="mt-2 text-xs text-muted">
-                Copia el código y guárdalo como archivo .mq5 para abrirlo en MetaEditor.
+                «Guardar .mq5» guarda el EA directamente como archivo .mq5, sin copiar y pegar.
+                Guárdalo en la carpeta de expertos de tu MT5 y ábrelo en MetaEditor.
               </p>
+              {guardado && <p className="mt-2 text-sm text-success" role="status">{guardado}</p>}
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center rounded-md border border-border bg-surface text-sm text-muted">

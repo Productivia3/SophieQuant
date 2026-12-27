@@ -314,6 +314,13 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   generador; la fuente es `src/data/ideas-futuras.json`, editada a mano.
   La paridad con MT5 (backtest vs Strategy Tester) es otra cosa y sigue
   en H4/H7.
+- **Punto aislado 2026-12-27 (sin reordenar el plan):** botón «Guardar
+  .mq5» en Exportar a MT5, aprobado por Jesús: el EA generado se guarda
+  directamente como fichero (diálogo nativo en escritorio, descarga en
+  navegador) con nombre seguro de estrategia, símbolo, timeframe y
+  compra/venta, sin copiar/pegar; copiar código queda como alternativa
+  discreta. El guardado nativo en Windows queda por verificar en su
+  máquina, como el resto de H7.
 - **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
   solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
   8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador

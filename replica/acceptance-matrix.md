@@ -93,6 +93,14 @@ Renombres: «Proyecto» → «Inicio», «Proyectos» → «Proyectos guardados�
 «Gestor de datos» → «Importar datos», «Exportar código» → «Exportar a MT5».
 Solo presentación; la sencillez se testea durante la Demo (H8).
 
+Botón «Guardar .mq5» (2026-12-27, punto aislado aprobado por Jesús sin
+reordenar el plan): el EA generado se guarda directamente como fichero
+`.mq5` con nombre seguro (estrategia, símbolo, timeframe, compra/venta),
+con diálogo nativo en escritorio y descarga en navegador; copiar código
+queda como alternativa discreta. Evidencia: test Playwright de descarga
+con contenido exacto y test Rust de escritura exacta; el guardado nativo
+en Windows queda por verificar en su máquina.
+
 ## Funcionalidades fuera de alcance 1.0
 
 La matriz de comparación completa permanece en `replica/features.csv`; esta
