@@ -270,3 +270,22 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
 - Resultado inicial: aproximadamente 17.000 filas descartadas por fichero. En la importación posterior el programa reportó 42.698 barras, 17.388 huecos estimados (máximo 73), 0 filas descartadas, 0 barras sin volumen y 0 OHLC incoherente.
 - Actual: el importador acepta todas las filas; la cifra grande es el cómputo temporal entre timestamps. El algoritmo compara intervalos continuos y no conoce sesiones del símbolo, por lo que puede sumar noches, fines de semana y cierres planificados. No se puede concluir que las barras estén perdidas ni que todos los intervalos sean cierres normales sin saber timeframe, activo y calendario.
 - Acción: se cambió el informe para llamarlos «intervalos sin barras estimados» y advertir explícitamente que pueden incluir cierres de mercado. Para distinguir una laguna de datos real se necesita revisar timestamps y el calendario de negociación del activo.
+
+### BUG-023: Exportar a MT5 dejaba la pantalla en negro al generar código
+
+- Severity: S2 (bloqueaba exportar y compilar en MetaEditor).
+- Flow / case: Exportar a MT5 con cualquier estrategia real, Windows, 2026-12-28.
+- Actual: al pulsar «Generar código» la app quedaba en negro, con cualquier estrategia.
+- Evidence: `verification_rule` en `src-tauri/src/export.rs` no devolvía `parametros` y `src/pages/index.tsx` hacía `Object.entries(verif.parametros)` sin guardar; el mock de navegador sí lo devolvía y por eso los tests no lo vieron.
+- Status: **fixed** (2026-12-28, rama `dev`) — el motor devuelve `parametros` (claves como los inputs del EA), la interfaz tolera campos ausentes y una frontera de error de render muestra un mensaje legible con salida en vez de pantalla negra. Regresiones: test Rust en `export.rs` y e2e `f-correcciones-20261228.spec.ts` con la forma real sin `parametros`. Pendiente retest nativo en Windows: exportar, guardar el `.mq5` y compilar en MetaEditor.
+
+### Paquete de correcciones 2026-12-28 (conclusiones de las pruebas en Windows)
+
+- Diagnóstico de generación agrupado por criterio con conteos (antes, cientos de líneas por parámetro) y resumen con formato en la interfaz.
+- Importar velas sin pedir temporalidad: se detecta del fichero; si no se puede (p. ej. mensual), la importación lo dice. De paso, el informe de calidad ya trae `skippedReasons`, que la interfaz daba por hecho.
+- Eliminar datasets desde Importar datos, con confirmación; bloquea si hay corridas dependientes y nunca toca el fichero original.
+- Banco con fecha de construcción y orden por antigüedad; fuera la curva de equity de `list_bank` (no se pintaba y era el tirón al entrar) y filas memorizadas.
+- Ficha y comparación velas/ticks etiquetadas con periodo, temporalidad y dataset/fichero de cada cifra.
+- Progreso de importación de ticks por bytes y ticks procesados, con tiempo transcurrido.
+- Warnings de compilación Rust: de 35 a 0 (lo solo-test va tras `#[cfg(test)]`, sin `allow` indiscriminados). Frontend sin warnings en `npm run build`.
+- Pendiente retest nativo en Windows de todo el paquete.

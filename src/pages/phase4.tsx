@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  Play, TrendingUp, Wallet, FileUp, FileDown, Activity, Boxes,
+  Play, TrendingUp, Wallet, FileUp, FileDown, Activity, Boxes, Trash2,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import type {
@@ -15,7 +15,7 @@ import { Button } from '../components/Button'
 import { Badge } from '../components/Badge'
 import { EmptyState } from '../components/EmptyState'
 import { VerdictCard } from '../components/VerdictCard'
-import type { ImportQuality, TickImportQuality } from '../lib/api'
+import type { ImportQuality, ImportTicksProgress, TickImportQuality } from '../lib/api'
 import { HistoryPanel } from '../components/HistoryPanel'
 import type { WeightingModel } from '../lib/api'
 import { TableSkeleton } from '../components/TableSkeleton'
@@ -294,12 +294,23 @@ export function S21DataManager() {
   const [notice, setNotice] = useState<string | null>(null)
   const [fmtSel, setFmtSel] = useState<'csv' | 'qfd'>('csv')
   const [importSymbol, setImportSymbol] = useState<number>(1)
-  const [importTf, setImportTf] = useState<string>('m1')
   const [calidad, setCalidad] = useState<ImportQuality | null>(null)
   const [calidadTicks, setCalidadTicks] = useState<TickImportQuality | null>(null)
   const [destinos, setDestinos] = useState<Record<number, string[]>>({})
   const [tfResample, setTfResample] = useState<Record<number, string>>({})
   const fileRef = useRef<HTMLInputElement>(null)
+  const [progresoTicks, setProgresoTicks] = useState<ImportTicksProgress | null>(null)
+  const [inicioImport, setInicioImport] = useState<number | null>(null)
+  const [segundosImport, setSegundosImport] = useState(0)
+  const [confirmarBorrado, setConfirmarBorrado] = useState<number | null>(null)
+
+  // reloj de la importación: aunque el progreso no llegue, se ve que vive
+  useEffect(() => {
+    if (inicioImport == null) return
+    const iv = setInterval(
+      () => setSegundosImport(Math.floor((Date.now() - inicioImport) / 1000)), 500)
+    return () => clearInterval(iv)
+  }, [inicioImport])
 
   useEffect(() => {
     api.listDataFiles().then(async fs => {
@@ -330,11 +341,11 @@ export function S21DataManager() {
         setBusy(false)
         return
       }
-      const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, importSymbol, importTf)
+      const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, importSymbol)
       setFiles(prev => [...(prev ?? []), dataset])
       setCalidad(calidad)
       setCalidadTicks(null)
-      setNotice(`Importado ${ruta.split(/[\\/]/).pop()}: ${fmtNum(dataset.nBars, 0)} barras listas.`)
+      setNotice(`Importado ${ruta.split(/[\\/]/).pop()}: ${fmtNum(dataset.nBars, 0)} barras ${dataset.timeframe} (temporalidad detectada del fichero).`)
     } catch (e) {
       setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -356,7 +367,9 @@ export function S21DataManager() {
       }
       const ruta = await api.pickTickFile()
       if (!ruta) return
-      const { dataset, calidad } = await api.importTicksMt5FromPath(ruta, importSymbol)
+      setInicioImport(Date.now()); setSegundosImport(0); setProgresoTicks(null)
+      const { dataset, calidad } = await api.importTicksMt5FromPath(
+        ruta, importSymbol, p => setProgresoTicks(p))
       setFiles(prev => {
         const resto = (prev ?? []).filter(f => f.id !== dataset.id)
         return [...resto, dataset]
@@ -366,6 +379,25 @@ export function S21DataManager() {
       setNotice(`Importados ${fmtNum(calidad.ticks, 0)} ticks de ${ruta.split(/[\\/]/).pop()}: guardados localmente.`)
     } catch (e) {
       setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBusy(false)
+      setInicioImport(null)
+      setProgresoTicks(null)
+    }
+  }
+
+  /** Elimina un dataset importado tras confirmación en la propia fila. */
+  async function onEliminar(df: DataFileRec) {
+    setBusy(true); setNotice(null)
+    try {
+      await api.deleteDataFile(df.id)
+      setFiles(prev => (prev ?? []).filter(f => f.id !== df.id))
+      setConfirmarBorrado(null)
+      setNotice(
+        `Eliminados los datos ${symName(df.symbolId)} ${df.timeframe} de SophieQuant. ` +
+        'Tu fichero original no se ha tocado.')
+    } catch (e) {
+      setNotice(`No se pudo eliminar: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
     }
@@ -448,13 +480,9 @@ export function S21DataManager() {
                 <option key={id} value={id}>{name}</option>
               ))}
             </select>
-            <select className={selectCls} value={importTf}
-              aria-label="Temporalidad de destino de la importación"
-              onChange={e => setImportTf(e.target.value)}>
-              {['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1'].map(tf => (
-                <option key={tf} value={tf}>{tf}</option>
-              ))}
-            </select>
+            <span className="text-xs text-muted">
+              la temporalidad se detecta del fichero
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <label className="text-xs text-muted" htmlFor="qdm-fmt">Formato</label>
@@ -477,11 +505,45 @@ export function S21DataManager() {
         }`} role={noticeIsError ? 'alert' : 'status'}>{notice}</p>
       )}
 
+      {inicioImport != null && (
+        <section className="mx-4 mb-3 rounded-md border border-border bg-surface p-3"
+          aria-label="Progreso de la importación de ticks">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>
+              Importando ticks…{' '}
+              {progresoTicks
+                ? <><b className="text-text">{fmtNum(progresoTicks.ticks, 0)}</b> ticks procesados
+                    {' '}({fmtNum(progresoTicks.bytesRead / 1e6, 0)} de{' '}
+                    {fmtNum(progresoTicks.bytesTotal / 1e6, 0)} MB)</>
+                : 'leyendo el fichero'}
+            </span>
+            <span className="text-muted">
+              {progresoTicks ? `${Math.round(progresoTicks.progress * 100)} % · ` : ''}
+              {segundosImport} s
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-surface-raised"
+            role="progressbar" aria-label="Progreso de la importación de ticks"
+            aria-valuemin={0} aria-valuemax={100}
+            aria-valuenow={progresoTicks ? Math.round(progresoTicks.progress * 100) : undefined}>
+            <div className="h-full rounded-full bg-accent transition-[width]"
+              style={{ width: `${progresoTicks ? Math.round(progresoTicks.progress * 100) : 2}%` }} />
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            Un año de ticks puede tardar minutos, sobre todo en modo desarrollo.
+            Mientras el porcentaje avance, está trabajando, no colgado.
+          </p>
+        </section>
+      )}
+
       {calidad && (
         <section className="mx-4 mb-3 rounded-md border border-border bg-surface p-3">
           <h2 className="mb-2 text-sm font-semibold text-muted">Calidad del fichero importado</h2>
           <div className="mb-2 flex flex-wrap gap-3 text-xs text-muted">
             <span><b className="text-text">{fmtNum(calidad.nBars, 0)}</b> barras</span>
+            {calidad.timeframe && (
+              <span>temporalidad detectada <b className="text-text">{calidad.timeframe}</b></span>
+            )}
             <span><b className="text-text">{fmtNum(calidad.huecos, 0)}</b> intervalos sin barras estimados (mayor: {fmtNum(calidad.huecoMax, 0)})</span>
             <span><b className="text-text">{fmtNum(calidad.skipped, 0)}</b> filas descartadas</span>
             <span><b className="text-text">{fmtNum(calidad.sinVolumen, 0)}</b> sin volumen</span>
@@ -602,6 +664,28 @@ export function S21DataManager() {
                           <Button size="sm" variant="ghost" loading={busy}
                             onClick={() => void onExport(df)} aria-label={`Exportar ${symName(df.symbolId)} ${df.timeframe}`}>
                             <FileDown size={13} aria-hidden /> Exportar
+                          </Button>
+                        )}
+                        {confirmarBorrado === df.id ? (
+                          <span className="flex items-center gap-1">
+                            <span className="text-xs text-danger">
+                              ¿Eliminar estos datos de SophieQuant? Tu fichero original no se toca.
+                            </span>
+                            <Button size="sm" variant="danger" loading={busy}
+                              onClick={() => void onEliminar(df)}
+                              aria-label={`Confirmar eliminar ${symName(df.symbolId)} ${df.timeframe}`}>
+                              Sí, eliminar
+                            </Button>
+                            <Button size="sm" variant="ghost" disabled={busy}
+                              onClick={() => setConfirmarBorrado(null)}>
+                              Cancelar
+                            </Button>
+                          </span>
+                        ) : (
+                          <Button size="sm" variant="ghost" disabled={busy}
+                            onClick={() => setConfirmarBorrado(df.id)}
+                            aria-label={`Eliminar ${symName(df.symbolId)} ${df.timeframe}`}>
+                            <Trash2 size={13} aria-hidden /> Eliminar
                           </Button>
                         )}
                       </div>
@@ -756,6 +840,18 @@ export function S24Analyzer() {
   const [busy, setBusy] = useState(false)
   const [mc, setMc] = useState<PortfolioMcResult | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [progresoTicks, setProgresoTicks] = useState<ImportTicksProgress | null>(null)
+  const [inicioImport, setInicioImport] = useState<number | null>(null)
+  const [segundosImport, setSegundosImport] = useState(0)
+  const [confirmarBorrado, setConfirmarBorrado] = useState<number | null>(null)
+
+  // reloj de la importación: aunque el progreso no llegue, se ve que vive
+  useEffect(() => {
+    if (inicioImport == null) return
+    const iv = setInterval(
+      () => setSegundosImport(Math.floor((Date.now() - inicioImport) / 1000)), 500)
+    return () => clearInterval(iv)
+  }, [inicioImport])
 
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 

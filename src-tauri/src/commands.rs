@@ -323,14 +323,77 @@ pub fn list_data_files(state: State<AppState>) -> Result<Vec<DataFileRow>, Strin
 
 #[tauri::command]
 pub fn import_data_csv(
-    app: AppHandle, state: State<AppState>, symbol_id: i64, timeframe: String, path: String,
+    app: AppHandle, state: State<AppState>, symbol_id: i64,
+    timeframe: Option<String>, path: String,
 ) -> Result<serde_json::Value, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).ok();
     let db = state.db.lock();
-    let (dataset, calidad) =
-        import_csv_registered(&db, &dir, symbol_id, &timeframe, std::path::Path::new(&path))?;
+    let (dataset, calidad) = import_csv_registered(
+        &db, &dir, symbol_id, timeframe.as_deref(), std::path::Path::new(&path))?;
     Ok(serde_json::json!({ "dataset": dataset, "calidad": calidad }))
+}
+
+
+/// Elimina un dataset importado: la fila y su copia local (.qfn/.sqt dentro
+/// del directorio de datos de la app). El fichero original del usuario no
+/// se toca nunca. Si hay corridas que dependen del dataset se bloquea con
+/// el motivo: borrarlo dejaría estrategias sin el histórico con el que se
+/// probaron y sus métricas sin origen.
+#[tauri::command]
+pub fn delete_data_file(
+    app: AppHandle, state: State<AppState>, data_file_id: i64,
+) -> Result<serde_json::Value, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let db = state.db.lock();
+    delete_data_file_registered(&db, &dir, data_file_id)
+}
+
+/// Borrado sin Tauri, para poder testearlo.
+pub fn delete_data_file_registered(
+    db: &Connection, app_dir: &std::path::Path, data_file_id: i64,
+) -> Result<serde_json::Value, String> {
+    let fila: Option<(String, String, String)> = db
+        .query_row(
+            "select file_path, timeframe, storage_kind from data_files where id = ?1",
+            q![data_file_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (file_path, timeframe, storage_kind) =
+        fila.ok_or_else(|| format!("dataset {data_file_id} no encontrado"))?;
+    let (corridas, estrategias): (i64, i64) = db
+        .query_row(
+            "select count(*), count(distinct strategy_id) from backtest_runs where data_file_id = ?1",
+            q![data_file_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    if corridas > 0 {
+        return Err(format!(
+            "no se puede eliminar: {estrategias} estrategia(s) tienen {corridas} corrida(s)              probadas con estos datos. Borrarlos dejaría esas métricas sin origen.              Si ya no quieres esas estrategias, elimínalas primero."
+        ));
+    }
+    db.execute("delete from data_files where id = ?1", q![data_file_id])
+        .map_err(|e| e.to_string())?;
+    // Solo se borra la copia local si vive dentro del directorio de datos
+    // de la app; una ruta fuera (el original del usuario) no se toca.
+    let ruta = std::path::Path::new(&file_path);
+    let dentro = ruta.canonicalize().ok()
+        .zip(app_dir.canonicalize().ok())
+        .map(|(ruta, dir)| ruta.starts_with(dir))
+        .unwrap_or(false);
+    let mut copia_borrada = false;
+    if dentro {
+        copia_borrada = std::fs::remove_file(ruta).is_ok();
+    }
+    Ok(serde_json::json!({
+        "id": data_file_id,
+        "timeframe": timeframe,
+        "storageKind": storage_kind,
+        "copiaLocalBorrada": copia_borrada,
+    }))
 }
 
 /// Importa un CSV de mercado: lo lee, lo limpia, lo guarda como QFN y lo registra
@@ -341,10 +404,23 @@ pub fn import_csv_registered(
     db: &Connection,
     app_dir: &std::path::Path,
     symbol_id: i64,
-    timeframe: &str,
+    timeframe: Option<&str>,
     path: &std::path::Path,
 ) -> Result<(DataFileRow, serde_json::Value), String> {
     let (bars, report) = datastore::import_csv(path)?;
+    // La temporalidad se detecta del propio fichero: pedirla al usuario
+    // solo abría la puerta a etiquetar mal los datos (2026-12-28). Si el
+    // llamante pasa una y la detección funciona, manda la detectada; la
+    // pasada solo rescata ficheros donde no se puede detectar (p. ej.
+    // velas mensuales o intervalos irregulares).
+    let detectada = datastore::detectar_timeframe(&bars);
+    let timeframe: &str = match (detectada, timeframe) {
+        (Some(tf), _) => tf,
+        (None, Some(tf)) if !tf.trim().is_empty() => tf,
+        _ => return Err(
+            "no se pudo detectar la temporalidad de las velas: los intervalos              entre barras no corresponden a m1, m5, m15, m30, h1, h4, d1 o w1.              Revisa que el fichero sea de velas con paso fijo (las mensuales              no se detectan porque los meses no duran lo mismo)."
+                .to_string()),
+    };
     let file_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
     let qfn_path = app_dir.join(format!("{file_name}_{timeframe}.qfn"));
     Qfn::write(&qfn_path, &bars).map_err(|e| e.to_string())?;
@@ -362,7 +438,9 @@ pub fn import_csv_registered(
     let id = db.last_insert_rowid();
     let calidad = serde_json::json!({
         "nBars": report.n_bars,
+        "timeframe": timeframe,
         "skipped": report.skipped,
+        "skippedReasons": report.skipped_reasons,
         "dateFrom": report.date_from,
         "dateTo": report.date_to,
         "avisos": report.avisos,
@@ -384,6 +462,32 @@ pub fn import_csv_registered(
     ))
 }
 
+
+/// Progreso de la importación de ticks, emitido por el canal
+/// "import-ticks-progress": un fichero de 1,43 GB parecía colgado porque
+/// no decía nada (2026-12-28). Bytes leídos sobre el total del fichero.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ImportTicksProgress {
+    bytes_read: u64,
+    bytes_total: u64,
+    ticks: u64,
+    progress: f64,
+}
+
+/// Lector que cuenta los bytes que pasan, para el progreso exacto.
+struct CountingReader<R: std::io::Read> {
+    inner: R,
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
 /// Importa ticks exportados de MT5: los parsea en streaming, los guarda en
 /// el formato local .sqt dentro del directorio de datos de la app y registra
 /// el dataset. El fichero original no se altera ni se copia a ningún sitio.
@@ -401,8 +505,25 @@ pub fn import_ticks_mt5(
         let db = state.db.lock();
         check_symbol_exists(&db, symbol_id)?;
     }
-    let (dest, bytes, source_name, report) =
-        write_ticks_store(&dir, std::path::Path::new(&path))?;
+    let app_eventos = app.clone();
+    let mut ultimo_aviso = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let (dest, bytes, source_name, report) = write_ticks_store(
+        &dir, std::path::Path::new(&path),
+        &mut |bytes_read, bytes_total, ticks| {
+            // como mucho 4 avisos por segundo: progreso sí, inundar no
+            if ultimo_aviso.elapsed() < std::time::Duration::from_millis(250)
+                && bytes_read < bytes_total { return }
+            ultimo_aviso = std::time::Instant::now();
+            let _ = app_eventos.emit("import-ticks-progress", ImportTicksProgress {
+                bytes_read,
+                bytes_total,
+                ticks,
+                progress: if bytes_total > 0 {
+                    (bytes_read as f64 / bytes_total as f64).min(1.0)
+                } else { 0.0 },
+            });
+        },
+    )?;
     let db = state.db.lock();
     let dataset = register_ticks_dataset(&db, symbol_id, &dest, bytes, &source_name, &report)?;
     Ok(serde_json::json!({ "dataset": dataset, "calidad": report }))
@@ -425,6 +546,7 @@ fn check_symbol_exists(db: &Connection, symbol_id: i64) -> Result<(), String> {
 fn write_ticks_store(
     app_dir: &std::path::Path,
     path: &std::path::Path,
+    on_progress: &mut dyn FnMut(u64, u64, u64),
 ) -> Result<(std::path::PathBuf, i64, String, TickImportReport), String> {
     let source = std::fs::File::open(path).map_err(|e| {
         format!("no se pudo abrir el fichero de ticks {}: {e}", path.display())
@@ -449,14 +571,28 @@ fn write_ticks_store(
             .map_err(|e| format!("no se pudo crear el fichero local de ticks: {e}"))?;
         let mut writer = TickStoreWriter::new(out)?;
         let mut write_error: Option<String> = None;
-        let reader = std::io::BufReader::new(source);
+        let bytes_total = source.metadata().map(|m| m.len()).unwrap_or(0);
+        let bytes_leidos = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = std::io::BufReader::with_capacity(1 << 20, CountingReader {
+            inner: source,
+            bytes: bytes_leidos.clone(),
+        });
+        let mut n_ticks: u64 = 0;
+        on_progress(0, bytes_total, 0);
         let report = ticks::parse_mt5_ticks(reader, &mut |tick| {
+            n_ticks += 1;
+            if n_ticks % 50_000 == 0 {
+                on_progress(
+                    bytes_leidos.load(std::sync::atomic::Ordering::Relaxed),
+                    bytes_total, n_ticks);
+            }
             if write_error.is_none() {
                 if let Err(e) = writer.push(tick) {
                     write_error = Some(e);
                 }
             }
         })?;
+        on_progress(bytes_total, bytes_total, n_ticks);
         if let Some(e) = write_error {
             return Err(e);
         }
@@ -541,6 +677,7 @@ fn register_ticks_dataset(
 }
 
 /// Importación completa de ticks sin Tauri, para poder testearla.
+#[cfg(test)]
 pub fn import_ticks_registered(
     db: &Connection,
     app_dir: &std::path::Path,
@@ -548,7 +685,8 @@ pub fn import_ticks_registered(
     path: &std::path::Path,
 ) -> Result<(DataFileRow, serde_json::Value), String> {
     check_symbol_exists(db, symbol_id)?;
-    let (dest, bytes, source_name, report) = write_ticks_store(app_dir, path)?;
+    let (dest, bytes, source_name, report) =
+        write_ticks_store(app_dir, path, &mut |_, _, _| {})?;
     let dataset = register_ticks_dataset(db, symbol_id, &dest, bytes, &source_name, &report)?;
     let calidad = serde_json::to_value(&report).map_err(|e| e.to_string())?;
     Ok((dataset, calidad))
@@ -585,6 +723,7 @@ struct TickBacktestPlan {
     data_file_id: i64,
     ticks_path: String,
     n_ticks_dataset: i64,
+    ticks_source_name: Option<String>,
 }
 
 fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestPlan, String> {
@@ -599,17 +738,17 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or("estrategia no encontrada")?;
-    let dataset: Option<(i64, String, i64)> = db
+    let dataset: Option<(i64, String, i64, Option<String>)> = db
         .query_row(
-            "select id, file_path, n_ticks from data_files
+            "select id, file_path, n_ticks, source_name from data_files
              where symbol_id = ?1 and timeframe = 'tick' and storage_kind = 'mt5_ticks'
                and status = 'ready'",
             q![symbol_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let (data_file_id, ticks_path, n_ticks_dataset) = dataset.ok_or_else(|| {
+    let (data_file_id, ticks_path, n_ticks_dataset, ticks_source_name) = dataset.ok_or_else(|| {
         format!(
             "no hay ticks importados para {symbol_name}: impórtalos en Datos con \
              «Importar ticks MT5» y vuelve a probarlo"
@@ -629,6 +768,7 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
         data_file_id,
         ticks_path,
         n_ticks_dataset,
+        ticks_source_name,
     })
 }
 
@@ -706,6 +846,7 @@ fn persist_tick_backtest(
         "dataFileId": plan.data_file_id,
         "nTicks": resultado.n_ticks,
         "nTicksDataset": plan.n_ticks_dataset,
+        "sourceName": plan.ticks_source_name,
         "nBars": resultado.n_bars,
         "dateFromMs": resultado.date_from_ms,
         "dateToMs": resultado.date_to_ms,
@@ -720,6 +861,7 @@ fn persist_tick_backtest(
 }
 
 /// Corrida sobre ticks completa sin Tauri, para poder testearla.
+#[cfg(test)]
 pub fn run_tick_backtest_registered(
     db: &Connection,
     strategy_id: i64,
@@ -1030,17 +1172,19 @@ pub fn list_bank(state: State<AppState>) -> Result<Vec<serde_json::Value>, Strin
 fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
     let mut st = db.prepare(
         "select s.id, s.name, sy.name, s.timeframe, s.status,
-                b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.n_trades, b.sharpe, b.equity, b.oos_frac,
-                s.robust_score, s.robust_detail, b.data_file_id, s.direction
+                b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.n_trades, b.sharpe, b.oos_frac,
+                s.robust_score, s.robust_detail, b.data_file_id, s.direction, s.created_at
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id and b.id = (
             select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
          order by (b.net_profit is null), b.net_profit desc").map_err(|e| e.to_string())?;
     let rows = st.query_map([], |r| {
-        let equity_raw: Option<String> = r.get(11).ok();
-        let robust_detail: Option<String> = r.get(14)?;
-        let run_dataset_id: Option<i64> = r.get(15)?;
+        // Sin la curva de equity: el Banco no la pinta y traerla por cada
+        // estrategia (miles de puntos en JSON) era el tirón al entrar en la
+        // pantalla (2026-12-28). La ficha la pide en get_strategy.
+        let robust_detail: Option<String> = r.get(13)?;
+        let run_dataset_id: Option<i64> = r.get(14)?;
         let robust_qualified = robust_detail
             .and_then(|detail| serde_json::from_str::<serde_json::Value>(&detail).ok())
             .map(|detail| {
@@ -1056,17 +1200,18 @@ fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
             "symbol": r.get::<_, String>(2)?,
             "timeframe": r.get::<_, String>(3)?,
             "status": r.get::<_, String>(4)?,
-            "direction": Direction::from_saved(r.get::<_, Option<String>>(16)?.as_deref()).as_str(),
+            "direction": Direction::from_saved(r.get::<_, Option<String>>(15)?.as_deref()).as_str(),
+            "createdAt": r.get::<_, Option<i64>>(16)?,
             "netProfit": r.get::<_, Option<f64>>(5)?,
             "profitFactor": r.get::<_, Option<f64>>(6)?,
             "winRate": r.get::<_, Option<f64>>(7)?,
             "maxDD": r.get::<_, Option<f64>>(8)?,
             "nTrades": r.get::<_, Option<i64>>(9)?,
             "sharpe": r.get::<_, Option<f64>>(10)?,
-            "robustScore": if robust_qualified { r.get::<_, Option<f64>>(13)? } else { None },
+            "robustScore": if robust_qualified { r.get::<_, Option<f64>>(12)? } else { None },
             "lastRun": {
-                "equity": equity_raw.and_then(|e| serde_json::from_str::<Vec<f64>>(&e).ok()),
-                "oosFrac": r.get::<_, Option<f64>>(12)?,
+                "equity": serde_json::Value::Null,
+                "oosFrac": r.get::<_, Option<f64>>(11)?,
                 "status": "done",
             },
         }))
@@ -1082,10 +1227,12 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
         "select s.id, s.name, sy.name, s.timeframe, s.status, s.template_id,
                 b.net_profit, b.profit_factor, b.win_rate, b.max_dd, b.sharpe, b.n_trades,
                 b.r_squared, b.z_score, b.avg_trade, b.rdd, b.equity, b.oos_frac,
-                s.params, s.logic, s.direction, b.total_costs
+                s.params, s.logic, s.direction, b.total_costs, s.created_at,
+                df.id, df.timeframe, df.storage_kind, df.source_name, df.date_from, df.date_to, df.n_bars
          from strategies s
          join symbols sy on sy.id = s.symbol_id
          left join backtest_runs b on b.strategy_id = s.id
+         left join data_files df on df.id = b.data_file_id
              and b.id = (select id from backtest_runs where strategy_id = s.id and mode = 'bars' order by id desc limit 1)
          where s.id = ?1").map_err(|e| e.to_string())?;
     let row = st.query_row(q![id], |r| {
@@ -1119,9 +1266,22 @@ pub fn get_strategy(state: State<AppState>, id: i64) -> Result<Option<serde_json
                 "rdd": r.get::<_, Option<f64>>(15)?,
                 "totalCosts": r.get::<_, Option<f64>>(21)?,
             },
+            "createdAt": r.get::<_, Option<i64>>(22)?,
             "lastRun": {
                 "equity": equity_raw.and_then(|e| serde_json::from_str::<Vec<f64>>(&e).ok()),
                 "status": "done",
+                // De qué datos salen las métricas de la ficha: sin esta
+                // etiqueta se confundían con la comparación sobre ticks,
+                // que prueba otro periodo (2026-12-28).
+                "dataset": {
+                    "id": r.get::<_, Option<i64>>(23)?,
+                    "timeframe": r.get::<_, Option<String>>(24)?,
+                    "storageKind": r.get::<_, Option<String>>(25)?,
+                    "sourceName": r.get::<_, Option<String>>(26)?,
+                    "dateFrom": r.get::<_, Option<i64>>(27)?,
+                    "dateTo": r.get::<_, Option<i64>>(28)?,
+                    "nBars": r.get::<_, Option<i64>>(29)?,
+                },
             },
         }))
     }).optional().map_err(|e| e.to_string())?;
@@ -2955,8 +3115,8 @@ mod tests {
         let csv = dir.join("eurusd.csv");
         std::fs::write(&csv, csv_de_ejemplo(500)).unwrap();
 
-        let (row, calidad) = import_csv_registered(&conn, &dir, sym, "m1", &csv)
-            .expect("la importacion debe funcionar");
+        let (row, calidad) = import_csv_registered(&conn, &dir, sym, None, &csv)
+            .expect("la importacion debe funcionar y detectar la temporalidad");
 
         assert_eq!(row.symbol_id, sym);
         assert_eq!(row.timeframe, "m1");
@@ -2966,6 +3126,7 @@ mod tests {
         // el diagnostico dice que el fichero esta limpio
         assert_eq!(calidad["limpio"], true);
         assert_eq!(calidad["nBars"], 500);
+        assert_eq!(calidad["timeframe"], "m1", "temporalidad detectada del fichero");
 
         // el QFN queda escrito en disco
         let qfn = dir.join("eurusd_m1.qfn");
@@ -3020,7 +3181,7 @@ mod tests {
         }
         std::fs::write(&csv, s).unwrap();
 
-        let (row, calidad) = import_csv_registered(&conn, &dir, sym, "m1", &csv).unwrap();
+        let (row, calidad) = import_csv_registered(&conn, &dir, sym, None, &csv).unwrap();
         // 210 filas: se descarta la de precio imposible (209) y falta una por el hueco (208)
         assert_eq!(row.n_bars, 208);
         // el hueco se detecta comparando el paso esperado
@@ -3044,7 +3205,7 @@ mod tests {
         crate::engine::datastore::init_schema(&conn).unwrap();
         let dir = std::env::temp_dir().join(format!("qf_import_mal_{}", std::process::id()));
         let err = import_csv_registered(
-            &conn, &dir, 1, "m1",
+            &conn, &dir, 1, None,
             std::path::Path::new("no_existe_este_fichero.csv"),
         );
         assert!(err.is_err(), "debe fallar si el fichero no existe");
@@ -3262,5 +3423,95 @@ mod tests {
             .query_row("select count(*) from backtest_runs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+    /// Eliminar datos: borra fila y copia local, nunca el original; con
+    /// corridas dependientes bloquea con el motivo.
+    #[test]
+    fn eliminar_dataset_borra_copia_local_y_bloquea_con_corridas() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')", [],
+        ).unwrap();
+        let sym = conn.last_insert_rowid();
+        let dir = std::env::temp_dir().join(format!("qf_borrar_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copia = dir.join("gbpusd_tick.sqt");
+        std::fs::write(&copia, b"copia local").unwrap();
+        conn.execute(
+            "insert into data_files (symbol_id, timeframe, storage_kind, file_path, status)
+             values (?1, 'tick', 'mt5_ticks', ?2, 'ready')",
+            q![sym, copia.to_string_lossy()],
+        ).unwrap();
+        let dataset = conn.last_insert_rowid();
+
+        // con una corrida dependiente, bloquea y no borra nada
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, origin, logic)
+             values ('S', ?1, 'h1', 'builder', '{}')", q![sym],
+        ).unwrap();
+        let sid = conn.last_insert_rowid();
+        conn.execute(
+            "insert into backtest_runs (strategy_id, data_file_id, engine_cfg)
+             values (?1, ?2, '{}')", q![sid, dataset],
+        ).unwrap();
+        let err = delete_data_file_registered(&conn, &dir, dataset).unwrap_err();
+        assert!(err.contains("no se puede eliminar"), "{err}");
+        assert!(copia.exists(), "bloqueado: la copia sigue");
+
+        // sin corridas, borra fila y copia local
+        conn.execute("delete from backtest_runs", []).unwrap();
+        let r = delete_data_file_registered(&conn, &dir, dataset).unwrap();
+        assert_eq!(r["copiaLocalBorrada"], true);
+        assert!(!copia.exists(), "la copia local se borra");
+        let n: i64 = conn.query_row("select count(*) from data_files", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+
+        // una ruta fuera del directorio de la app (el original) no se toca
+        let original = std::env::temp_dir().join(format!("qf_original_{}.csv", std::process::id()));
+        std::fs::write(&original, b"original del usuario").unwrap();
+        conn.execute(
+            "insert into data_files (symbol_id, timeframe, storage_kind, file_path, status)
+             values (?1, 'h1', 'imported_csv', ?2, 'ready')",
+            q![sym, original.to_string_lossy()],
+        ).unwrap();
+        let dataset2 = conn.last_insert_rowid();
+        let r = delete_data_file_registered(&conn, &dir, dataset2).unwrap();
+        assert_eq!(r["copiaLocalBorrada"], false);
+        assert!(original.exists(), "el original del usuario no se toca");
+        let _ = std::fs::remove_file(&original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// El progreso de importación de ticks avisa con bytes y ticks, y
+    /// termina en el total del fichero.
+    #[test]
+    fn importar_ticks_avisa_del_progreso() {
+        let dir = std::env::temp_dir().join(format!("qf_progreso_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("ticks.csv");
+        let mut texto = String::from("<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n");
+        for i in 0..120_000i64 {
+            let seg = i % 86_400;
+            texto.push_str(&format!(
+                "2026.01.02\t{:02}:{:02}:{:02}.000\t1.27000\t1.27008\t\t\t6\n",
+                seg / 3600, (seg / 60) % 60, seg % 60));
+        }
+        std::fs::write(&csv, &texto).unwrap();
+        let total = texto.len() as u64;
+        let mut avisos: Vec<(u64, u64, u64)> = Vec::new();
+        let (_dest, _bytes, _nombre, report) = write_ticks_store(
+            &dir, &csv, &mut |leidos, total_aviso, ticks| {
+                avisos.push((leidos, total_aviso, ticks));
+            }).unwrap();
+        assert_eq!(report.ticks, 120_000);
+        assert!(avisos.len() >= 3, "avisos de progreso: {avisos:?}");
+        assert_eq!(avisos.first().unwrap().0, 0);
+        let ultimo = avisos.last().unwrap();
+        assert_eq!(ultimo.0, total, "termina en el total de bytes");
+        assert_eq!(ultimo.1, total);
+        assert_eq!(ultimo.2, 120_000);
+        assert!(avisos.windows(2).all(|par| par[1].0 >= par[0].0), "bytes crecientes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

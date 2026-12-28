@@ -11,7 +11,9 @@
 use serde_json::{json, Value};
 
 use super::ops::{self, StrategyCore};
-use super::types::{Direction, EngineCfg};
+use super::types::EngineCfg;
+#[cfg(test)]
+use super::types::Direction;
 
 /// Segmentos H6: entrenamiento 50 %, validación OOS 30 %, holdout final
 /// 20 %, en orden y sin solape. La búsqueda solo lee el entrenamiento; la

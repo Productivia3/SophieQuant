@@ -10,7 +10,9 @@ use super::backtest;
 use super::datastore::Qfn;
 use super::rule::{evaluate_rule, ExitManagement, Rule};
 use super::rules::{Signal, Template};
-use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Metrics, Trade};
+use super::types::{BacktestOutput, Bar, Direction, EngineCfg, Metrics, Trade};
+#[cfg(test)]
+use super::types::ExitReason;
 
 pub struct StrategyCore {
     pub id: i64,
@@ -40,6 +42,7 @@ impl StrategyCore {
         Self { id, name, template, params, direction, rule, rule_saved: true, bars }
     }
 
+    #[cfg(test)]
     pub fn from_template(
         id: i64, name: String, template: Template, params: [f64; 3],
         direction: Direction, bars: Vec<Bar>,
@@ -536,11 +539,13 @@ pub fn wfe_of_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> f64 {
     walk_forward(bars, rule, cfg)["wfe"].as_f64().unwrap_or(0.0)
 }
 
+#[cfg(test)]
 pub fn wfe_oos_trade_count_rule(bars: &[Bar], rule: &Rule, cfg: &EngineCfg) -> u32 {
     let (train_end, validation_end) = segment_bounds(bars.len());
     segment_metrics(bars, rule, cfg, train_end, validation_end).n_trades
 }
 
+#[cfg(test)]
 pub fn wfe_oos_trade_count(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> u32 {
     let mut rule = Rule::from_template(tmpl, params, dir);
     rule.exit = ExitManagement {
@@ -894,6 +899,7 @@ pub fn oos_frac_of(bars: &[Bar], trades: &[Trade]) -> f64 {
 /// aguanta de forma *consistente* o solo por suerte en un tramo.
 ///
 /// `k = 1` reproduce exactamente el retesteo de siempre.
+#[cfg(test)]
 pub fn retest_periods(
     bars: &[Bar],
     tmpl: Template,
@@ -1096,6 +1102,7 @@ pub fn suggest_portfolio(
 /// - **Capital diario**: un punto por dia natural, que es como se lee de verdad
 ///   una cuenta: el equity por operaciones mezcla intradia y no dice nada del
 ///   ritmo.
+#[cfg(test)]
 pub fn risk_profile(
     bars: &[Bar],
     tmpl: Template,
@@ -1504,6 +1511,7 @@ fn spp_result(key: &str, label: &str, impact: f64) -> Value {
 /// `bars` son los datos del mercado de destino (otro simbolo y/o temporalidad).
 /// `None` en `verdict` no se usa: si el mercado no tiene datos, quien llama lo
 /// marca como "sin datos" — que no es lo mismo que un fallo.
+#[cfg(test)]
 pub fn retest_on_market(
     bars: &[Bar],
     tmpl: Template,
@@ -2109,7 +2117,7 @@ mod tests {
         let mut out = Vec::with_capacity(n);
         let mut v = 10_000.0;
         let mut s = 12345u64;
-        for i in 0..n {
+        for _ in 0..n {
             s = s.wrapping_mul(1664525).wrapping_add(1013904223);
             let r = ((s >> 33) as f64 / 2_000_000_000.0) - 0.5;
             v *= 1.0 + r * vol;

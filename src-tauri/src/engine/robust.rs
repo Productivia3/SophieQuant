@@ -13,13 +13,20 @@
 //! muestra en la interfaz. Nada de "una caja negra que decide".
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 use super::backtest;
 use super::metrics;
-use super::rule::{ExitManagement, Rule};
+use super::rule::Rule;
+use super::types::{Bar, EngineCfg, Metrics};
+#[cfg(test)]
+use super::rule::ExitManagement;
+#[cfg(test)]
 use super::rules::Template;
-use super::types::{Bar, Direction, EngineCfg, Metrics};
+#[cfg(test)]
+use super::types::Direction;
 
 /// Un filtro del generador: métrica, operador y valor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +129,7 @@ pub fn filter_ok(m: &Metrics, f: &MetricFilter) -> bool {
 }
 
 /// Resultado del filtro para una estrategia concreta (para explicar en la UI).
+#[cfg(test)]
 pub fn filter_report(m: &Metrics, filters: &[MetricFilter]) -> Vec<Value> {
     filters
         .iter()
@@ -179,6 +187,7 @@ fn clamp01(v: f64) -> f64 {
 }
 
 /// Score rápido: walk-forward + Monte Carlo. Coste: 2 backtests + un remuestreo.
+#[cfg(test)]
 pub fn quick(bars: &[Bar], tmpl: Template, params: [f64; 3], cfg: &EngineCfg, dir: Direction) -> Robustness {
     let mut rule = Rule::from_template(tmpl, params, dir);
     rule.exit = ExitManagement {
@@ -359,6 +368,7 @@ fn failed_profiles(result: &Value) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn strictly_qualified(wfe: f64, oos: &Metrics, mc_pass: bool, spp_pass: bool, profile_pass: bool) -> bool {
     qualification_failures(wfe, oos, mc_pass, spp_pass, profile_pass).is_empty()
 }

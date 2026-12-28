@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 
 // Menú en dos niveles (reorganización visual 2026-12-26): el camino normal
 // visible y el resto tras «Avanzado». Ninguna pantalla desaparece.
@@ -158,6 +159,7 @@ export function Shell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <main className="min-h-0 flex-1">
+          <ErrorBoundary key={location.pathname}>
           <Routes>
             <Route path="/" element={<S01Dashboard />} />
             <Route path="/build/new" element={<S02BuildConfig />} />
@@ -188,6 +190,7 @@ export function Shell() {
             <Route path="/docs" element={<S26Docs />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </ErrorBoundary>
         </main>
 
         <footer role="contentinfo"

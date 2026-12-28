@@ -30,6 +30,7 @@ pub fn ema(values: &[f64], period: usize) -> Vec<f64> {
     out
 }
 
+#[cfg(test)]
 pub fn rsi(values: &[f64], period: usize) -> Vec<f64> {
     let mut out = _nan_vec(values.len());
     if period == 0 || values.len() <= period { return out }
@@ -73,6 +74,7 @@ fn true_range(prev: Bar, cur: Bar) -> f64 {
     hl.max(hc).max(lc)
 }
 
+#[cfg(test)]
 pub fn highest(values: &[f64], period: usize, from: usize) -> f64 {
     if period == 0 || from < period { return f64::NAN }
     let start = from - period + 1;
@@ -82,6 +84,7 @@ pub fn highest(values: &[f64], period: usize, from: usize) -> f64 {
     mx
 }
 
+#[cfg(test)]
 pub fn lowest(values: &[f64], period: usize, from: usize) -> f64 {
     if period == 0 || from < period { return f64::NAN }
     let start = from - period + 1;
@@ -96,6 +99,7 @@ pub fn lowest(values: &[f64], period: usize, from: usize) -> f64 {
 /// durante el calentamiento. La EMA se siembra con la media simple de su
 /// periodo, igual que `ema`: la línea existe desde la barra `slow-1` y la
 /// señal desde `slow+signal-2`.
+#[cfg(test)]
 pub fn macd(values: &[f64], fast: usize, slow: usize, signal: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let n = values.len();
     let mut linea = _nan_vec(n);
@@ -133,6 +137,7 @@ pub fn macd(values: &[f64], fast: usize, slow: usize, signal: usize) -> (Vec<f64
 /// CCI (Commodity Channel Index) sobre el precio típico (H+L+C)/3:
 /// (típico − media del periodo) / (0,015 × desviación media del periodo).
 /// NaN durante el calentamiento y si la desviación media es cero.
+#[cfg(test)]
 pub fn cci(bars: &[Bar], period: usize) -> Vec<f64> {
     let n = bars.len();
     let mut out = _nan_vec(n);
@@ -150,6 +155,7 @@ pub fn cci(bars: &[Bar], period: usize) -> Vec<f64> {
 }
 
 /// cruces con lookback de 2 barras
+#[cfg(test)]
 pub fn crosses_above(value: &Vec<f64>, level_fn: &dyn Fn(usize) -> f64, i: usize) -> bool {
     if i < 1 { return false }
     let (a, b, l) = (value[i], value[i - 1], level_fn(i - 1));

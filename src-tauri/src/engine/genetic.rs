@@ -120,6 +120,65 @@ pub struct BuildDiagnostic {
     pub descartes: Vec<Descarte>,
 }
 
+
+/// Categoría legible de un fallo de robustez. El detalle por candidata
+/// (parámetro concreto, impacto exacto, beneficio OOS) sirve en la ficha de
+/// una estrategia, pero en el diagnóstico de generación convertía el informe
+/// en cientos de líneas casi iguales (2026-12-28). Aquí se agrupa por
+/// criterio, que es lo que decide qué hacer después.
+fn categoria_fallo(fallo: &str) -> String {
+    if fallo.starts_with("WFE inferior") {
+        "Eficiencia fuera de muestra baja (WFE)".into()
+    } else if fallo.starts_with("sin evidencia suficiente") {
+        "Pocas operaciones en validación (sin evidencia suficiente)".into()
+    } else if fallo.starts_with("validación OOS no rentable") {
+        "No rentable en validación".into()
+    } else if fallo.starts_with("drawdown en validación OOS") {
+        "Drawdown demasiado alto en validación".into()
+    } else if let Some(resto) = fallo.strip_prefix("Monte Carlo: ") {
+        format!("Monte Carlo: {}", resto.trim_end_matches(" sin resultado"))
+    } else if fallo.starts_with("Monte Carlo") {
+        "Monte Carlo".into()
+    } else if fallo.starts_with("SPP") {
+        "Parámetros frágiles (SPP: al moverlos un poco, el resultado se rompe)".into()
+    } else if fallo.starts_with("Perfil fuera de meseta") {
+        if fallo.contains("(puntual)") {
+            "Perfil en pico puntual (solo funciona con ese valor exacto)".into()
+        } else if fallo.contains("(unimodal)") {
+            "Perfil sin meseta (unimodal)".into()
+        } else {
+            "Perfil fuera de meseta".into()
+        }
+    } else if fallo.starts_with("Perfil") {
+        "Perfil de parámetros no evaluable".into()
+    } else {
+        // Sin detalle numérico: la categoría es el texto hasta el primer
+        // paréntesis o dos puntos con cifras, acotado.
+        fallo.split('(').next().unwrap_or(fallo).trim().trim_end_matches(':').to_string()
+    }
+}
+
+/// Agrupa los fallos de todas las finalistas por categoría, contando
+/// candidatas (una candidata con tres parámetros en pico cuenta una vez en
+/// esa categoría). Orden: más candidatas primero.
+fn agrupar_fallos<'a>(fallos_por_candidata: impl Iterator<Item = &'a [String]>)
+    -> Vec<(String, u32)>
+{
+    let mut conteo = std::collections::BTreeMap::<String, u32>::new();
+    for fallos in fallos_por_candidata {
+        let mut vistas = std::collections::BTreeSet::new();
+        for fallo in fallos {
+            let categoria = categoria_fallo(fallo);
+            if vistas.insert(categoria.clone()) {
+                *conteo.entry(categoria).or_default() += 1;
+            }
+        }
+    }
+    let mut grupos: Vec<(String, u32)> = conteo.into_iter().collect();
+    grupos.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    grupos
+}
+
 fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f64, f64) {
     let metrics = &candidate.result.metrics;
     let min_trades = if bcfg.min_trades == 0 {
@@ -160,6 +219,7 @@ fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f6
 }
 
 /// La población inicial explora compra y venta por igual (mitad y mitad).
+#[cfg(test)]
 fn direction_seed(i: usize) -> Direction {
     if i % 2 == 0 { Direction::Long } else { Direction::Short }
 }
@@ -521,6 +581,7 @@ pub fn build(
     let mut robust_evaluated = 0usize;
     let mut robust_qualified = 0usize;
     let mut robust_summary = None;
+    let mut robust_groups: Vec<(String, u32)> = Vec::new();
     if bcfg.por_robustez && !passed.is_empty() {
         let evaluated = passed.len();
         robust_evaluated = evaluated;
@@ -548,29 +609,29 @@ pub fn build(
             })
             .collect();
         let qualified = passed.iter().filter(|s| s.robust.calificado).count();
-        let mut robust_failures = std::collections::BTreeMap::<String, u32>::new();
-        for candidate in &passed {
-            for failure in &candidate.robust.fallos {
-                *robust_failures.entry(failure.clone()).or_default() += 1;
-            }
-        }
-        let detail = robust_failures.iter()
-            .map(|(reason, count)| format!("{reason}: {count}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        // Agrupado por criterio: el detalle por parámetro de cada candidata
+        // hacía el informe ilegible (cientos de líneas casi iguales).
+        let grupos = agrupar_fallos(passed.iter().map(|s| s.robust.fallos.as_slice()));
+        robust_groups = grupos.clone();
         passed.retain(|s| s.robust.calificado);
         if qualified < evaluated {
             reporter.report(
                 "warn",
-                &format!("robustez estricta: {qualified}/{evaluated} candidatos calificados; fallos por criterio (pueden solaparse): {detail}"),
+                &format!("robustez estricta: {qualified}/{evaluated} candidatos calificados"),
                 qualified as u32, bcfg.n_target, 1.0,
             );
         }
         robust_qualified = qualified;
-        robust_summary = Some(format!(
-            "Robustez estricta: {qualified} de {evaluated} candidatos superaron todas las pruebas.{}",
-            if detail.is_empty() { String::new() } else { format!(" Fallos por criterio (pueden solaparse): {detail}.") }
-        ));
+        let mut texto = format!(
+            "Robustez estricta: {qualified} de {evaluated} candidatos superaron todas las pruebas."
+        );
+        if !grupos.is_empty() {
+            texto.push_str("\nQué bloqueó a las demás (una candidata puede fallar en varias cosas a la vez):");
+            for (categoria, cantidad) in &grupos {
+                texto.push_str(&format!("\n· {categoria}: {cantidad} de {evaluated} candidatas"));
+            }
+        }
+        robust_summary = Some(texto);
         passed.sort_by(|a, b| {
             b.robust.score.partial_cmp(&a.robust.score).unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.rule.conditions.len().cmp(&b.rule.conditions.len()))
@@ -609,6 +670,12 @@ pub fn build(
             categoria: "Robustez estricta".into(),
             cantidad: (robust_evaluated - robust_qualified) as u32,
         });
+        for (categoria, cantidad) in &robust_groups {
+            descartes.push(Descarte {
+                categoria: format!("Robustez: {categoria}"),
+                cantidad: *cantidad,
+            });
+        }
     }
     let diagnostico = BuildDiagnostic {
         semilla: bcfg.seed,
@@ -710,6 +777,7 @@ pub fn build(
 }
 
 /// mutación gaussiana determinística por seed (mismo seed → mismos params)
+#[cfg(test)]
 fn mutate(base: [f64; 3], strength: f64, seed: u64) -> [f64; 3] {
     let mut s = xorshift(seed);
     base.map(|v| {
@@ -1200,5 +1268,44 @@ mod tests {
         let base = [14.0, 45.0, 2.0];
         assert_eq!(mutate(base, 0.2, 42), mutate(base, 0.2, 42));
         assert_ne!(mutate(base, 0.2, 42), mutate(base, 0.2, 43));
+    }
+    #[test]
+    fn diagnostico_agrupa_fallos_por_criterio_sin_detalle_por_parametro() {
+        // Como el informe real del 2026-12-28: cientos de líneas por
+        // parámetro deben quedar en un puñado de categorías con conteos.
+        let candidata = |fallos: &[&str]| fallos.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let fallos = vec![
+            candidata(&[
+                "Perfil fuera de meseta: p1 · MACD 13/33/12 · parámetro 1 (puntual)",
+                "Perfil fuera de meseta: p2 · MACD 13/33/12 · parámetro 2 (puntual)",
+                "SPP: perturbación de parámetros fail (impacto 52.9 %)",
+                "validación OOS no rentable (beneficio -593.72, PF 0.80)",
+                "WFE inferior al 50 %",
+            ]),
+            candidata(&[
+                "Perfil fuera de meseta: p1 · RSI 13 (34/57) · parámetro 1 (puntual)",
+                "SPP: perturbación de parámetros warn (impacto 24.1 %)",
+                "sin evidencia suficiente: 19 de 30 operaciones en validación OOS",
+                "Monte Carlo: drawdown",
+            ]),
+            candidata(&[
+                "Perfil fuera de meseta: p4 · Stop loss (×ATR) (unimodal)",
+                "Monte Carlo: drawdown",
+                "Monte Carlo: shuffle",
+            ]),
+        ];
+        let grupos = agrupar_fallos(fallos.iter().map(|f| f.as_slice()));
+        // 11 fallos detallados -> 8 categorías; la primera candidata cuenta
+        // una sola vez en pico puntual aunque falle en dos parámetros
+        assert_eq!(grupos.len(), 8, "{grupos:?}");
+        let conteo = |nombre: &str| grupos.iter()
+            .find(|(c, _)| c.contains(nombre)).map(|(_, n)| *n);
+        assert_eq!(conteo("pico puntual"), Some(2));
+        assert_eq!(conteo("SPP"), Some(2));
+        assert_eq!(conteo("Monte Carlo: drawdown"), Some(2));
+        assert_eq!(conteo("Monte Carlo: shuffle"), Some(1));
+        assert_eq!(conteo("No rentable en validación"), Some(1));
+        assert_eq!(conteo("sin evidencia"), Some(1));
+        assert!(grupos.iter().all(|(c, _)| !c.contains("MACD") && !c.contains('%')));
     }
 }

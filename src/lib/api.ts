@@ -230,10 +230,12 @@ function normBankRow(r: Record<string, unknown>): StrategyRec {
   const hasFlatMetrics = Object.values(flatMetrics).some(value => value != null)
   const nestedMetrics = r.metrics ?? last.metrics
   const m = (nestedMetrics ?? (hasFlatMetrics ? flatMetrics : null)) as Metrics | null
+  const createdRaw = typeof r.createdAt === 'number' ? r.createdAt : 0
   return {
     id: r.id as number,
     name: r.name as string,
-    createdAt: 0,
+    // Rust guarda segundos (unixepoch); el seed del navegador, ms.
+    createdAt: createdRaw > 0 && createdRaw < 1e12 ? createdRaw * 1000 : createdRaw,
     symbolId: 0,
     timeframe: (r.timeframe ?? 'm1') as Timeframe,
     multiCharts: [],
@@ -252,6 +254,7 @@ function normBankRow(r: Record<string, unknown>): StrategyRec {
       metrics: m,
       equity: last.equity ?? null,
       oosFrac: last.oosFrac ?? null,
+      dataset: (last as { dataset?: StrategyRec['lastRun'] extends { dataset?: infer D } ? D : never }).dataset ?? null,
       status: (last.status as 'done') ?? 'done',
     },
     symbol: r.symbol as string | undefined,
@@ -889,14 +892,51 @@ export const api = {
     return typeof res === 'string' ? res : null
   },
 
-  /** Importa ticks MT5 de verdad: el motor los guarda localmente (.sqt) y devuelve el informe. */
+  /**
+   * Importa ticks MT5 de verdad: el motor los guarda localmente (.sqt) y
+   * devuelve el informe. `onProgress` recibe bytes leídos/total y ticks
+   * procesados durante la importación (un fichero de 1,43 GB parecía
+   * colgado sin decir nada).
+   */
   async importTicksMt5FromPath(
     path: string, symbolId: number,
+    onProgress?: (p: ImportTicksProgress) => void,
   ): Promise<{ dataset: DataFileRec; calidad: TickImportQuality }> {
-    const r = await realStrict<{ dataset: DataFileRec; calidad: TickImportQuality }>(
-      'import_ticks_mt5', { symbolId, path })
-    if (!r) throw new Error('La importación de ticks MT5 requiere la aplicación de escritorio.')
-    return r
+    if (!isTauri()) {
+      throw new Error('La importación de ticks MT5 requiere la aplicación de escritorio.')
+    }
+    let unlisten: (() => void) | undefined
+    if (onProgress) {
+      try {
+        const { listen } = await import('@tauri-apps/api/event')
+        unlisten = await listen<ImportTicksProgress>(
+          'import-ticks-progress', ({ payload }) => onProgress(payload))
+      } catch {
+        // sin canal de progreso la importación sigue; la pantalla muestra
+        // al menos el tiempo transcurrido
+      }
+    }
+    try {
+      const r = await realStrict<{ dataset: DataFileRec; calidad: TickImportQuality }>(
+        'import_ticks_mt5', { symbolId, path })
+      if (!r) throw new Error('La importación de ticks MT5 requiere la aplicación de escritorio.')
+      return r
+    } finally {
+      unlisten?.()
+    }
+  },
+
+  /**
+   * Elimina un dataset importado (fila y copia local). El fichero original
+   * del usuario no se toca. En escritorio el motor bloquea si hay corridas
+   * que dependen de él; en el navegador solo quita el de ejemplo.
+   */
+  async deleteDataFile(id: number): Promise<void> {
+    const r = await real<{ id: number }>('delete_data_file', { dataFileId: id })
+    if (r) return
+    if (isTauri()) throw new Error('El motor no confirmó la eliminación del dataset.')
+    const i = db.dataFiles.findIndex(f => f.id === id)
+    if (i >= 0) db.dataFiles.splice(i, 1)
   },
 
   /**
@@ -914,12 +954,16 @@ export const api = {
     return r
   },
 
-  /** Importa un CSV de verdad: el motor lo lee, lo limpia y lo guarda como QFN. */
+  /**
+   * Importa un CSV de verdad: el motor lo lee, detecta la temporalidad del
+   * propio fichero (no se pide al usuario: etiquetarla mal era el error
+   * posible), lo limpia y lo guarda como QFN.
+   */
   async importDatasetFileFromPath(
-    path: string, symbolId: number, timeframe: string,
+    path: string, symbolId: number,
   ): Promise<{ dataset: DataFileRec; calidad: ImportQuality }> {
     const r = await realStrict<{ dataset: DataFileRec; calidad: ImportQuality }>(
-      'import_data_csv', { symbolId, timeframe, path })
+      'import_data_csv', { symbolId, timeframe: null, path })
     if (!r) throw new Error('La importacion real solo funciona en la app de escritorio.')
     return r
   },
@@ -1600,9 +1644,11 @@ export interface ExportVerificacion {
   condiciones?: string[]
   nCondiciones?: number
   maxCondiciones?: number
-  parametros: Record<string, number>
-  supuestos: string[]
-  checklist: string[]
+  /** Parámetros numéricos de la regla; el motor real los devuelve siempre,
+   * pero la interfaz no debe caerse si faltan (pantalla negra 2026-12-28). */
+  parametros?: Record<string, number>
+  supuestos?: string[]
+  checklist?: string[]
   plataforma: string
   documento: string
 }
@@ -1610,6 +1656,13 @@ export interface ExportVerificacion {
 export interface ExportResult {
   code: string
   verificacion: ExportVerificacion
+}
+
+export interface ImportTicksProgress {
+  bytesRead: number
+  bytesTotal: number
+  ticks: number
+  progress: number
 }
 
 // ── Diagnostico de calidad de un import de ticks MT5 ────────────────
@@ -1642,6 +1695,8 @@ export interface TickImportQuality {
 // ── Diagnostico de calidad de un CSV importado ─────────────────────
 export interface ImportQuality {
   nBars: number
+  /** Temporalidad detectada por el motor del propio fichero. */
+  timeframe?: string
   skipped: number
   skippedReasons: {
     malformedColumns: number

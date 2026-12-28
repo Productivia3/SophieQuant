@@ -7,6 +7,7 @@
 //! Escrito desde cero, con handles e indicadores MQL5 de verdad.
 
 use crate::engine::rule::{Condition, Pattern, Rule};
+#[cfg(test)]
 use crate::engine::rules::Template;
 use crate::engine::types::{Direction, EngineCfg};
 
@@ -188,6 +189,10 @@ pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportC
             "tpAtr": rule.exit.tp_atr_mult,
             "trailingAtr": rule.exit.trailing_atr_mult,
         },
+        // Contrato con la interfaz: parametros siempre presente (la pantalla
+        // de exportar se cayó en negro el 2026-12-28 porque faltaba y el
+        // mock de navegador sí lo traía). Claves como los inputs del EA.
+        "parametros": parametros_regla(rule),
         "supuestos": supuestos,
         "checklist": checklist,
         "plataforma": "MetaTrader 5",
@@ -195,7 +200,24 @@ pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportC
     })
 }
 
+
+/// Parámetros numéricos de la regla con las claves de los inputs del EA
+/// (c1p1, c1p2… por condición, más la salida), para la verificación.
+fn parametros_regla(rule: &Rule) -> serde_json::Value {
+    let mut params = serde_json::Map::new();
+    for (i, cond) in rule.conditions.iter().enumerate() {
+        for (j, v) in cond.numeric_params().iter().enumerate() {
+            params.insert(format!("c{}p{}", i + 1, j + 1), serde_json::json!(v));
+        }
+    }
+    params.insert("slAtr".into(), serde_json::json!(rule.exit.sl_atr_mult));
+    params.insert("tpAtr".into(), serde_json::json!(rule.exit.tp_atr_mult));
+    params.insert("trailingAtr".into(), serde_json::json!(rule.exit.trailing_atr_mult));
+    serde_json::Value::Object(params)
+}
+
 /// Compatibilidad: verificación de una plantilla histórica.
+#[cfg(test)]
 pub fn verification(tmpl: Template, p: [f64; 3], cfg: &EngineCfg, dir: Direction) -> serde_json::Value {
     let mut rule = Rule::from_template(tmpl, p, dir);
     rule.exit.sl_atr_mult = cfg.sl_atr_mult;
@@ -226,6 +248,7 @@ pub fn strategy_code_rule(
 }
 
 /// Compatibilidad: EA de una plantilla histórica.
+#[cfg(test)]
 pub fn strategy_code(platform: Platform, name: &str, tmpl: Template, p: [f64; 3], dir: Direction) -> String {
     let rule = Rule::from_template(tmpl, p, dir);
     strategy_code_rule(platform, name, &rule, &EngineCfg::default(), &ExportContext::default())
@@ -1080,6 +1103,10 @@ mod tests {
             assert!(code.contains(trozo), "falta {trozo}");
         }
         let v = verification_rule("a", &r, &EngineCfg::default(), &ctx(3));
+        // contrato con la interfaz: parametros siempre presente (su
+        // ausencia dejó Exportar en negro el 2026-12-28)
+        assert_eq!(v["parametros"]["c1p1"], 50.0);
+        assert!(v["parametros"]["slAtr"].is_number());
         assert_eq!(v["magic"], 910000003);
         assert_eq!(v["simbolo"], "GBPUSD");
         assert_eq!(v["timeframe"], "h1");

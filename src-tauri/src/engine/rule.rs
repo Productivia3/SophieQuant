@@ -567,6 +567,7 @@ impl Rule {
 
     /// Formas de regla (sin contar parámetros) que permite el catálogo:
     /// combinaciones de 1 a 3 tipos distintos por dirección, por 2.
+    #[cfg(test)]
     pub fn exploration_shapes() -> usize {
         let n = Rule::catalog(Direction::Long).len();
         let comb = |n: usize, k: usize| -> usize {

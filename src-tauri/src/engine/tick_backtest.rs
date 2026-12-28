@@ -43,8 +43,14 @@ use serde::Serialize;
 
 use super::backtest;
 use super::metrics;
-use super::rule::{evaluate_rule, Condition, ExitManagement, Rule, RuleEvaluator};
-use super::rules::{Signal, Template};
+use super::rule::{Rule, RuleEvaluator};
+#[cfg(test)]
+use super::rule::ExitManagement;
+#[cfg(test)]
+use super::rule::{evaluate_rule, Condition};
+use super::rules::Signal;
+#[cfg(test)]
+use super::rules::Template;
 use super::ticks::{Tick, TickBarAggregator};
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade, TradeCosts};
 
@@ -148,6 +154,7 @@ impl TickBacktester {
 
     /// Corrida de una plantilla histórica: equivale a su regla de una
     /// condición con la gestión de salida de la configuración.
+    #[cfg(test)]
     pub fn new(
         timeframe: &str,
         tmpl: Template,
@@ -166,6 +173,7 @@ impl TickBacktester {
 
     /// Corrida con señales inyectadas a mano (`queue_signal`): para tests
     /// con cifras calculadas y escenarios concretos.
+    #[cfg(test)]
     pub fn new_manual(timeframe: &str, cfg: &EngineCfg) -> Result<Self, String> {
         Ok(Self {
             cfg: cfg.clone(),
@@ -191,6 +199,7 @@ impl TickBacktester {
 
     /// Encola una señal como si la hubiera dado la vela que acaba de
     /// cerrar: se ejecuta en el próximo tick que llegue.
+    #[cfg(test)]
     pub fn queue_signal(&mut self, signal: Signal, atr: f64) {
         if signal != Signal::None {
             self.pending = Some((signal, atr));
@@ -446,6 +455,7 @@ impl TickBacktester {
 /// Corrida completa sobre un iterador de ticks en streaming: el iterador
 /// puede venir de un generador, del parser MT5 o de leer el .sqt bloque a
 /// bloque; los ticks nunca se materializan en un Vec dentro del motor.
+#[cfg(test)]
 pub fn run_ticks<I: Iterator<Item = Tick>>(
     ticks: I,
     timeframe: &str,
@@ -464,6 +474,7 @@ pub fn run_ticks<I: Iterator<Item = Tick>>(
 }
 
 /// Corrida completa de una regla común sobre un iterador de ticks.
+#[cfg(test)]
 pub fn run_ticks_rule<I: Iterator<Item = Tick>>(
     ticks: I,
     timeframe: &str,

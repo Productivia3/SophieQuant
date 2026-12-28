@@ -1,7 +1,10 @@
 //! engine/rules.rs — plantillas de estrategia + evaluación de señales.
 //! Cada plantilla es una función pura de (barras, params) → señales. Clean-room.
 
-use super::types::{Bar, Direction, EngineCfg};
+use super::types::Direction;
+#[cfg(test)]
+use super::types::{Bar, EngineCfg};
+#[cfg(test)]
 use super::indicators as ind;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,7 @@ impl Template {
             Template::AtrBreakout => [20.0, 2.0, 3.0],
         }
     }
+    #[cfg(test)]
     pub fn param_names(&self) -> [&'static str; 3] {
         match self {
             Template::MaCross => ["p_fast", "p_slow", "—"],
@@ -55,6 +59,7 @@ impl Signal {
 }
 
 /// Evaluador por barra en largo: es la definición original de cada plantilla.
+#[cfg(test)]
 pub fn evaluate(tmpl: Template, p: [f64; 3], bars: &[Bar], _cfg: &EngineCfg) -> Vec<Signal> {
     let n = bars.len();
     let mut out = vec![Signal::None; n];
@@ -114,6 +119,7 @@ pub fn evaluate(tmpl: Template, p: [f64; 3], bars: &[Bar], _cfg: &EngineCfg) -> 
 ///   el máximo.
 /// La dirección no es una condición de entrada más: es el sentido de la
 /// estrategia, así que no consume del máximo de 3 condiciones (D5).
+#[cfg(test)]
 pub fn evaluate_dir(tmpl: Template, p: [f64; 3], bars: &[Bar], cfg: &EngineCfg, dir: Direction) -> Vec<Signal> {
     let base = evaluate(tmpl, p, bars, cfg);
     match dir {

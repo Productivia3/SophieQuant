@@ -22,8 +22,12 @@
 
 use super::types::{BacktestOutput, Bar, Direction, EngineCfg, ExitReason, Trade, TradeCosts};
 use super::metrics;
-use super::rule::{evaluate_rule, ExitManagement, Rule};
-use super::rules::{Signal, Template};
+use super::rule::{evaluate_rule, Rule};
+use super::rules::Signal;
+#[cfg(test)]
+use super::rule::ExitManagement;
+#[cfg(test)]
+use super::rules::Template;
 
 /// Backtest de una regla común (H5): señales del evaluador incremental
 /// compartido con ticks y gestión de salida de la propia regla (SL/TP/
@@ -62,6 +66,7 @@ pub fn run_rule_with_atr(
 /// Backtest de una plantilla histórica en su dirección (compra o venta).
 /// Equivale a la regla de una condición convertida, con la gestión de
 /// salida de la configuración, como antes de H5.
+#[cfg(test)]
 pub fn run_dir(
     bars: &[Bar],
     tmpl: Template,
@@ -79,6 +84,7 @@ pub fn run_dir(
 }
 
 /// Compatibilidad: el backtest histórico era solo en largo.
+#[cfg(test)]
 pub fn run(
     bars: &[Bar],
     tmpl: Template,
@@ -293,6 +299,8 @@ pub fn run_signals_range(
         let spread_out = cfg.spread_pips(b.time) * cfg.pip_size * 0.5;
         cerrar!(b.close - signo * (spread_out + slip_price), b.close, spread_out, slip_price, ExitReason::EndOfData, b, end - 1);
     }
+    // la macro deja pos a None al cerrar; al final ya no se lee
+    let _ = pos;
 
     let completa = metrics::equity_series(&out.trades, cfg.initial_balance, usize::MAX);
     out.metrics = metrics::compute(&out.trades, &completa, cfg.initial_balance);

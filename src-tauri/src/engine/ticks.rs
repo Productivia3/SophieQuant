@@ -563,6 +563,7 @@ impl TickBarAggregator {
 
 /// Agrega una lista de ticks a velas del timeframe dado (p. ej. "h1" para
 /// contrastar con las velas exportadas de MT5).
+#[cfg(test)]
 pub fn aggregate_ticks(ticks: &[Tick], timeframe: &str) -> Result<Vec<Bar>, String> {
     let mut agg = TickBarAggregator::new(timeframe)?;
     let mut bars: Vec<Bar> = Vec::new();

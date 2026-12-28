@@ -380,6 +380,39 @@ pub struct ImportSkipReasons {
     pub incoherent_ohlc: i64,
 }
 
+
+/// Detecta la temporalidad de unas velas por el intervalo más frecuente
+/// entre timestamps consecutivos. Así el usuario no tiene que decirla al
+/// importar y no puede equivocarse (2026-12-28). Los huecos de fin de
+/// semana/festivos son múltiplos del paso y no ganan la votación; una
+/// temporalidad mensual no se detecta (los meses no duran lo mismo) y
+/// devuelve None para que la importación lo diga en vez de inventarla.
+pub fn detectar_timeframe(bars: &[Bar]) -> Option<&'static str> {
+    const PASOS: [(i64, &str); 8] = [
+        (60, "m1"), (300, "m5"), (900, "m15"), (1800, "m30"),
+        (3600, "h1"), (14400, "h4"), (86400, "d1"), (604800, "w1"),
+    ];
+    let mut conteo = [0u64; 8];
+    let mut total = 0u64;
+    for par in bars.windows(2) {
+        let dt = par[1].time - par[0].time;
+        if dt <= 0 { continue }
+        total += 1;
+        if let Some(i) = PASOS.iter().position(|(paso, _)| *paso == dt) {
+            conteo[i] += 1;
+        }
+    }
+    if total == 0 { return None }
+    let (mejor, votos) = conteo.iter().enumerate()
+        .max_by_key(|(_, votos)| *votos)
+        .map(|(i, votos)| (i, *votos))?;
+    // Exigir que el paso ganador sea el intervalo típico, no una
+    // casualidad: al menos un tercio de los intervalos (con huecos de
+    // mercado, en diario el paso de 1 día es ~4 de cada 5 intervalos).
+    if votos * 3 < total { return None }
+    Some(PASOS[mejor].1)
+}
+
 pub fn import_csv(path: &Path) -> Result<(Vec<Bar>, ImportReport), String> {
     let txt = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut bars: Vec<Bar> = Vec::with_capacity(100_000);
@@ -1175,5 +1208,33 @@ Date;Time;Open;High;Low;Close;Tickvol;Vol;Spread
             assert_eq!(a.close, b.close);
             assert_eq!(a.volume, b.volume);
         }
+    }
+    #[test]
+    fn detectar_timeframe_por_el_paso_entre_velas() {
+        let velas = |paso: i64, n: i64| -> Vec<Bar> {
+            (0..n).map(|i| Bar {
+                time: 1_700_000_000 + i * paso,
+                open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0,
+            }).collect()
+        };
+        assert_eq!(detectar_timeframe(&velas(60, 100)), Some("m1"));
+        assert_eq!(detectar_timeframe(&velas(3600, 100)), Some("h1"));
+        assert_eq!(detectar_timeframe(&velas(14400, 100)), Some("h4"));
+        // diario con fines de semana: el paso de 1 día gana la votación
+        let mut diario = Vec::new();
+        let mut t = 1_700_000_000i64;
+        for i in 0..60 {
+            diario.push(Bar { time: t, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 });
+            t += if i % 5 == 4 { 3 * 86400 } else { 86400 };
+        }
+        assert_eq!(detectar_timeframe(&diario), Some("d1"));
+        // intervalos irregulares (mensual): no se inventa una temporalidad
+        let irregular: Vec<Bar> = [0, 31, 59, 90, 120, 151].iter()
+            .map(|d| Bar {
+                time: 1_700_000_000 + d * 86400,
+                open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0,
+            }).collect();
+        assert_eq!(detectar_timeframe(&irregular), None);
+        assert_eq!(detectar_timeframe(&velas(60, 1)), None);
     }
 }

@@ -292,8 +292,9 @@ test.describe('F02 revisar resultados', () => {
 
     await expect(page.locator('tbody tr')).toHaveCount(4)
     const alpha = page.locator('tbody tr').filter({ hasText: 'Alpha' })
-    await expect(alpha.locator('td').nth(3)).not.toHaveText('—')
+    // columnas: Estrategia, Símbolo, TF, Construida, Beneficio neto, PF…
     await expect(alpha.locator('td').nth(4)).not.toHaveText('—')
+    await expect(alpha.locator('td').nth(5)).not.toHaveText('—')
     await expect(alpha.locator('td').nth(1)).toHaveText('EURUSD')
     // BUG-021: el primer clic ordena ascendente y el segundo descendente
     // (guía de usuario / caso manual C5), también en columnas numéricas.

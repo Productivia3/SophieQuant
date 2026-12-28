@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import {
   Play, Pause, Square, Database, Download, Wand2, ChevronRight, FileCode2,
@@ -58,7 +58,7 @@ function StatusBadge({ status }: { status: BuildStatus }) {
   const label = ({ running: 'Corriendo', done: 'Completado', paused: 'Pausado', queued: 'En cola', error: 'Error', cancelled: 'Cancelado' })[status]
   return <Badge tone={tone} label={label} />
 }
-type BankSortKey = 'name' | 'symbol' | 'tf' | 'net' | 'pf' | 'wr' | 'dd' | 'trades' | 'sharpe' | 'rob' | 'score'
+type BankSortKey = 'name' | 'symbol' | 'tf' | 'created' | 'net' | 'pf' | 'wr' | 'dd' | 'trades' | 'sharpe' | 'rob' | 'score'
 type BankSort = { key: BankSortKey; direction: 'asc' | 'desc' }
 
 function TableSkeleton({ rows = 8, height = 34 }: { rows?: number; height?: number }) {
@@ -460,7 +460,13 @@ export function S03BuildRun() {
             aria-label="Resultado de la generación"
           >
             <h2 className="mb-1 font-semibold">Resumen de la generación</h2>
-            <p className="whitespace-pre-line">{summary}</p>
+            {/* Informe con formato: primera línea como titular y el resto
+                como lista, no un muro de texto plano (2026-12-28). */}
+            {summary.split('\n').filter(Boolean).map((linea, i) => (
+              i === 0
+                ? <p key={i} className="mb-2 font-medium">{linea}</p>
+                : <p key={i} className={linea.startsWith('·') ? 'ml-4 leading-6' : 'mb-1 leading-6'}>{linea}</p>
+            ))}
           </section>
         )}
         <div className="min-h-0 flex-1">
@@ -478,9 +484,57 @@ export function S03BuildRun() {
 
 /* ───────────────────────── S04 · Bank ──────────────────────────── */
 
+
+/** Fila del Banco memorizada: sin esto, cada llegada de veredictos o cambio
+ * de orden repintaba la tabla entera y se notaba un tirón (2026-12-28). */
+const BankRow = memo(function BankRow({ s, verdict, onOpen }: {
+  s: StrategyRec
+  verdict?: StrategyVerdicts
+  onOpen: (id: number) => void
+}) {
+  const m = s.lastRun?.metrics
+  return (
+    <tr className="cursor-pointer hover:bg-surface-raised"
+      onClick={() => onOpen(s.id)}
+      tabIndex={0}
+      onKeyDown={e => { if (e.key === 'Enter') onOpen(s.id) }}>
+      <td className="px-3 py-2">
+        <span className="flex items-center gap-2">
+          {s.status === 'dirty' && <AlertTriangle aria-hidden size={13} className="text-danger" />}
+          {s.name}
+          <Badge tone="pending"
+            label={s.direction === 'short' ? 'Venta' : 'Compra'} />
+        </span>
+      </td>
+      <td className="px-3 py-2 font-mono">{s.symbol ?? symName(s.symbolId)}</td>
+      <td className="px-3 py-2 font-mono text-muted">{s.timeframe}</td>
+      <td className="px-3 py-2 whitespace-nowrap text-muted">
+        {s.createdAt ? fmtDate(s.createdAt) : '—'}
+      </td>
+      <td className={`px-3 py-2 text-right font-mono ${(m?.netProfit ?? 0) >= 0 ? 'text-success' : 'text-danger'}`}>
+        {fmtMoney(m?.netProfit)}
+      </td>
+      <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.profitFactor)}</td>
+      <td className="px-3 py-2 text-right font-mono">{m ? `${(m.winRate * 100).toFixed(0)}%` : '—'}</td>
+      <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.maxDD, 1)}%</td>
+      <td className="px-3 py-2 text-right font-mono">{m?.nTrades ?? '—'}</td>
+      <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.sharpe)}</td>
+      <td className="px-3 py-2">
+        {verdict
+          ? <Badge tone={estadoTone(verdict.overall)} label={estadoTexto(verdict.overall)} />
+          : <span className="text-xs text-muted">sin calcular</span>}
+      </td>
+      <td className="px-3 py-2 text-right font-mono text-xs text-muted">
+        {s.robustScore != null ? fmtNum(s.robustScore, 0) : '—'}
+      </td>
+    </tr>
+  )
+})
+
 export function S04Bank() {
   const [rows, setRows] = useState<StrategyRec[] | null>(null)
   const navigate = useNavigate()
+  const abrirEstrategia = useCallback((id: number) => navigate(`/strategy/${id}`), [navigate])
 
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 
@@ -488,6 +542,7 @@ export function S04Bank() {
     { key: 'name', label: 'Estrategia', help: undefined },
     { key: 'symbol', label: 'Símbolo', help: undefined },
     { key: 'tf', label: 'TF', help: 'timeframe' },
+    { key: 'created', label: 'Construida', help: undefined },
     { key: 'net', label: 'Beneficio neto', help: 'beneficio-neto' },
     { key: 'pf', label: 'PF', help: 'profit-factor' },
     { key: 'wr', label: 'Tasa de acierto', help: 'tasa-acierto' },
@@ -525,6 +580,7 @@ export function S04Bank() {
         case 'name': return strategy.name
         case 'symbol': return strategy.symbol ?? symName(strategy.symbolId)
         case 'tf': return strategy.timeframe
+        case 'created': return strategy.createdAt || null
         case 'net': return metrics?.netProfit ?? null
         case 'pf': return metrics?.profitFactor ?? null
         case 'wr': return metrics?.winRate ?? null
@@ -637,7 +693,7 @@ export function S04Bank() {
           action={<Button variant="primary" onClick={() => navigate('/build/new')}>Nueva generación</Button>} />
       ) : (
         <div className="overflow-x-auto qf-scroll">
-          <table className="w-full min-w-[900px] text-sm">
+          <table className="w-full min-w-[980px] text-sm">
           <thead>
             <tr className="bg-surface text-left text-xs text-muted">
               {cols.map(c => (
@@ -657,42 +713,10 @@ export function S04Bank() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {sortedRows.map(s => {
-              const m = s.lastRun?.metrics
-              return (
-                <tr key={s.id} className="cursor-pointer hover:bg-surface-raised"
-                  onClick={() => navigate(`/strategy/${s.id}`)}
-                  tabIndex={0}
-                  onKeyDown={e => { if (e.key === 'Enter') navigate(`/strategy/${s.id}`) }}>
-                  <td className="px-3 py-2">
-                    <span className="flex items-center gap-2">
-                      {s.status === 'dirty' && <AlertTriangle aria-hidden size={13} className="text-danger" />}
-                      {s.name}
-                      <Badge tone="pending"
-                        label={s.direction === 'short' ? 'Venta' : 'Compra'} />
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 font-mono">{s.symbol ?? symName(s.symbolId)}</td>
-                  <td className="px-3 py-2 font-mono text-muted">{s.timeframe}</td>
-                  <td className={`px-3 py-2 text-right font-mono ${(m?.netProfit ?? 0) >= 0 ? 'text-success' : 'text-danger'}`}>
-                    {fmtMoney(m?.netProfit)}
-                  </td>
-                  <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.profitFactor)}</td>
-                  <td className="px-3 py-2 text-right font-mono">{m ? `${(m.winRate * 100).toFixed(0)}%` : '—'}</td>
-                  <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.maxDD, 1)}%</td>
-                  <td className="px-3 py-2 text-right font-mono">{m?.nTrades ?? '—'}</td>
-                  <td className="px-3 py-2 text-right font-mono">{fmtNum(m?.sharpe)}</td>
-                  <td className="px-3 py-2">
-                    {verdicts[s.id]
-                      ? <Badge tone={estadoTone(verdicts[s.id].overall)} label={estadoTexto(verdicts[s.id].overall)} />
-                      : <span className="text-xs text-muted">sin calcular</span>}
-                  </td>
-                  <td className="px-3 py-2 text-right font-mono text-xs text-muted">
-                    {s.robustScore != null ? fmtNum(s.robustScore, 0) : '—'}
-                  </td>
-                </tr>
-              )
-            })}
+            {sortedRows.map(s => (
+              <BankRow key={s.id} s={s} verdict={verdicts[s.id]}
+                onOpen={abrirEstrategia} />
+            ))}
           </tbody>
         </table>
         </div>
@@ -845,6 +869,22 @@ export function S05Strategy() {
               </>
             )}
           </section>
+          <p className="text-xs text-muted">
+            <b className="text-text">Métricas de generación</b>
+            {' '}({s.symbol ?? symName(s.symbolId)} {s.timeframe.toUpperCase()}
+            {s.createdAt ? `, construida el ${fmtDate(s.createdAt)}` : ''})
+            {s.lastRun?.dataset?.id
+              ? `: probada sobre ${s.lastRun.dataset.nBars?.toLocaleString('es-ES') ?? '—'} velas ${
+                  s.lastRun.dataset.timeframe?.toUpperCase() ?? ''}${
+                  s.lastRun.dataset.dateFrom && s.lastRun.dataset.dateTo
+                    ? ` del ${fmtDate(s.lastRun.dataset.dateFrom)} al ${fmtDate(s.lastRun.dataset.dateTo)}`
+                    : ''}${
+                  s.lastRun.dataset.sourceName
+                    ? ` (fichero ${s.lastRun.dataset.sourceName})` : ''}.`
+              : ': el dataset de origen no quedó registrado en esta estrategia antigua.'}
+            {' '}No son la misma prueba que «Probar sobre ticks» de abajo, que
+            usa tus ticks importados y puede cubrir otro periodo.
+          </p>
           <StatRow>
             <StatCard label="Beneficio neto" value={m?.netProfit ?? 0} unit="USD" tone={(m?.netProfit ?? 0) >= 0 ? 'pass' : 'fail'} help="beneficio-neto" />
             {m?.totalCosts != null && (
@@ -897,6 +937,19 @@ export function S05Strategy() {
             {tickMsg && <p className="text-xs text-muted" role="status">{tickMsg}</p>}
             {tickResult && (
               <div className="space-y-2">
+                <p className="text-xs text-muted">
+                  <b className="text-text">Comparación velas frente a ticks</b>
+                  {`: misma estrategia en ${tickResult.symbol} ${tickResult.timeframe.toUpperCase()}, `}
+                  {tickResult.dateFromMs && tickResult.dateToMs
+                    ? `periodo de los ticks importados, del ${
+                        new Date(tickResult.dateFromMs).toISOString().slice(0, 10)} al ${
+                        new Date(tickResult.dateToMs).toISOString().slice(0, 10)} (hora del servidor)`
+                    : 'periodo de los ticks importados'}
+                  {tickResult.sourceName ? `, fichero ${tickResult.sourceName}` : ''}
+                  {`. Las velas de esta comparación se construyen desde esos mismos ticks; `}
+                  no son las métricas de generación de arriba, que pueden venir de
+                  otro dataset y otro periodo.
+                </p>
                 <div className="flex flex-wrap gap-3 text-xs text-muted">
                   <span>Beneficio neto sobre ticks{' '}
                     <b className="text-text">{fmtMoney(tickResult.metrics.netProfit)}</b></span>
@@ -1215,7 +1268,7 @@ export function S22Export() {
                   <h3 className="mb-2 text-sm font-semibold text-muted">Verificacion antes de fiarte del EA</h3>
                   <p className="mb-2 text-xs text-muted">
                     Regla exportada: <b className="text-text">{verif.regla}</b>
-                    {Object.entries(verif.parametros).map(([k, v]) => (
+                    {Object.entries(verif.parametros ?? {}).map(([k, v]) => (
                       <span key={k} className="ml-2 font-mono text-muted">{k}={v}</span>
                     ))}
                   </p>
@@ -1230,12 +1283,12 @@ export function S22Export() {
                   )}
                   <h4 className="mb-1 text-xs font-semibold text-muted">Lo que el backtest ha asumido</h4>
                   <ul className="mb-3 list-inside list-disc text-xs text-muted">
-                    {verif.supuestos.map((s, i) => <li key={i}>{s}</li>)}
+                    {(verif.supuestos ?? []).map((s, i) => <li key={i}>{s}</li>)}
                   </ul>
 
                   <h4 className="mb-1 text-xs font-semibold text-muted">Checklist en MetaTrader</h4>
                   <ol className="mb-2 list-inside list-decimal text-xs text-muted">
-                    {verif.checklist.map((c, i) => <li key={i}>{c}</li>)}
+                    {(verif.checklist ?? []).map((c, i) => <li key={i}>{c}</li>)}
                   </ol>
                   <p className="text-xs text-muted">
                     Documento completo: <span className="font-mono">{verif.documento}</span>

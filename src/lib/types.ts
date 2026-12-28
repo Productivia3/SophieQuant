@@ -90,6 +90,16 @@ export interface BacktestRunRec {
   equity: number[] | null
   /** Fraccion de la serie que es out-of-sample (corte walk-forward). */
   oosFrac?: number | null
+  /** Dataset del que salen las métricas (para etiquetar la ficha). */
+  dataset?: {
+    id: number | null
+    timeframe: string | null
+    storageKind: string | null
+    sourceName: string | null
+    dateFrom: number | null
+    dateTo: number | null
+    nBars: number | null
+  } | null
   status: 'running' | 'done' | 'error' | 'cancelled'
 }
 
@@ -121,6 +131,8 @@ export interface TickBacktestResult {
   dataFileId: number
   nTicks: number
   nTicksDataset: number
+  /** Fichero de ticks importado del que salen las cifras. */
+  sourceName?: string | null
   nBars: number
   dateFromMs: number
   dateToMs: number

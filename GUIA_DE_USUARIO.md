@@ -88,20 +88,26 @@ criterios elegidos.
 
 ### Importar un archivo
 
-1. En el menú, abre **Gestor de datos**.
-2. En **Importar a**, elige el símbolo al que corresponden los precios.
-3. Elige la temporalidad real de las barras:
-   - `m1`: un minuto
-   - `m5`: cinco minutos
-   - `m15`: quince minutos
-   - `m30`: treinta minutos
-   - `h1`: una hora
-   - `h4`: cuatro horas
-   - `d1`: un día
-4. Pulsa **Importar CSV** y selecciona el archivo en la ventana de Windows.
-5. Espera el mensaje de confirmación y revisa **Calidad del fichero importado**.
-6. En la tabla, confirma que aparece el símbolo, la temporalidad, un número de
+1. En el menú, abre **Importar datos** (en «Avanzado»).
+2. En **Importar a**, elige el símbolo al que corresponden los precios. La
+   temporalidad no se pide: el programa la detecta del propio fichero
+   (`m1`, `m5`, `m15`, `m30`, `h1`, `h4`, `d1` o `w1`) para que no puedas
+   etiquetarla mal. Las velas mensuales no se detectan, porque los meses no
+   duran lo mismo, y la importación lo dirá en vez de inventarla.
+3. Pulsa **Importar CSV** y selecciona el archivo en la ventana de Windows.
+4. Espera el mensaje de confirmación y revisa **Calidad del fichero importado**,
+   donde verás la temporalidad detectada.
+5. En la tabla, confirma que aparece el símbolo, la temporalidad, un número de
    barras y el estado **LISTO**.
+
+Para los ticks de MT5 usa **Importar ticks MT5**: verás el progreso en
+porcentaje, ticks procesados y tiempo, porque un año de ticks puede tardar
+minutos. Si el porcentaje avanza, está trabajando, no colgado.
+
+Cada dataset tiene un botón **Eliminar** en su fila. Pide confirmación y
+borra solo la copia guardada dentro de SophieQuant: tu fichero original no
+se toca. Si hay estrategias probadas con esos datos, la eliminación se
+bloquea y te dice cuántas, para no dejar sus métricas sin origen.
 
 El archivo debe tener una fila por barra y valores de **fecha/hora, apertura,
 máximo, mínimo y cierre**. El volumen es opcional. Se admiten separadores por
@@ -199,8 +205,16 @@ sintéticos; esas comprobaciones requieren la aplicación de escritorio.
 ### Banco de estrategias
 
 El **Banco de estrategias** reúne las estrategias que superaron los filtros.
-Pulsa **Calcular veredictos** para ejecutar las comprobaciones disponibles y
-selecciona una fila para abrir su ficha.
+La columna **Construida** muestra la fecha de cada estrategia y ordena por
+antigüedad (primer clic, más antiguas primero; segundo clic, al revés, como
+el resto de columnas). Pulsa **Calcular veredictos** para ejecutar las
+comprobaciones disponibles y selecciona una fila para abrir su ficha.
+
+En la ficha, las cifras de arriba son las **métricas de generación** y van
+etiquetadas con símbolo, temporalidad, fecha de construcción y dataset y
+periodo de origen. La sección **Probar sobre ticks** es otra prueba distinta,
+sobre tus ticks importados, y también dice su periodo y su fichero: no
+compares unas cifras con otras sin mirar esas etiquetas.
 
 ### Métricas principales
 
