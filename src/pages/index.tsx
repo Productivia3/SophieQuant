@@ -935,7 +935,7 @@ export function S05Strategy() {
                 ? <p className="text-sm text-muted" role="status">
                     No se ha podido dibujar el gráfico: {chartMsg}
                   </p>
-                : <p className="text-sm text-muted" role="status">Cargando gráfico…</p>}
+                : <p className="text-sm text-muted" aria-live="polite">Cargando gráfico…</p>}
           </section>
 
           <div className="rounded-md border border-border bg-surface p-3">
