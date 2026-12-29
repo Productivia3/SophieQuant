@@ -36,7 +36,7 @@ pub const MIN_HOLDOUT_TRADES: u32 = 20;
 pub const MAX_DD_PASS: f64 = 30.0; // % drawdown máximo en validación/holdout
 pub const MC_PASS_RATIO: f64 = 0.999; // 6/6 pruebas superadas
 pub const MC_WARN_RATIO: f64 = 0.75; // al menos 5/6
-pub const ROBUSTNESS_VERSION: i64 = 3;
+pub const ROBUSTNESS_VERSION: i64 = 4; // 4 = calibración 2026-12-29 (perfil local, SPP por retención)
 
 fn check(estado: &str, detalle: String, valor: Option<f64>) -> Value {
     // Un valor no finito nunca aprueba: se degrada a sin evidencia.
@@ -190,7 +190,7 @@ pub fn for_strategy(core: &StrategyCore, cfg: &EngineCfg, searched_on_is: bool) 
                 .and_then(|r| r["impactPct"].as_f64())
                 .unwrap_or(f64::INFINITY);
             let detalle = format!(
-                "mover los parámetros ±10 % cambia el beneficio un {impacto:.1} % (mediana de 20 intentos, entrenamiento). Revertir señales es solo diagnóstico"
+                "al mover todos los parámetros ±10 %, la mediana conserva el beneficio con una caída del {impacto:.1} % (20 intentos, entrenamiento; aprueba si conserva al menos la mitad y el 60 % sigue ganando). Revertir señales es solo diagnóstico"
             );
             match overall {
                 "pass" => check("pass", detalle, Some(impacto)),

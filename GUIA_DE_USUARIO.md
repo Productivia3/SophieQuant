@@ -153,11 +153,11 @@ Un CSV con formato válido no garantiza que sus precios sean correctos ni que el
 horario coincida con el de tu bróker. Comprueba el símbolo, las fechas y la
 temporalidad antes de generar.
 
-### Reutilizar una temporalidad
+### Temporalidades
 
-En la tabla del Gestor de datos puedes elegir una temporalidad mayor y pulsar
-**Resamplear**. Esto agrupa barras existentes (por ejemplo, m1 en m5); no crea
-información nueva ni sirve para convertir barras grandes en pequeñas.
+No hay acción manual de «resamplear»: la app construye las velas de cada
+temporalidad desde los ticks importados. Si importas barras, importa las de
+la temporalidad que quieras usar.
 
 Pulsa **Exportar** en la fila del dataset, elige dónde guardar el fichero en la
 ventana de Windows y espera la confirmación con la ruta completa. Si cancelas el
@@ -193,15 +193,18 @@ el registro de actividad. Puedes:
 
 El progreso se guarda localmente y puede recuperarse si refrescas la ventana. Si
 la robustez estricta está activada, solo se guardan candidatas con al menos 30
-operaciones OOS, WFE ≥ 50 %, Monte Carlo 6/6, todas las pruebas SPP en PASS y
-una meseta en cada parámetro activo. Si no hay candidatas que cumplan todo, el
+operaciones OOS, WFE ≥ 50 %, Monte Carlo 6/6, SPP aprobado (al mover todos
+los parámetros ±10 % la mediana conserva al menos la mitad del beneficio) y
+perfil sin picos puntuales con mayoría de parámetros en meseta. La búsqueda
+acumula un pool de candidatas que pasan filtros y elige finalistas premiando
+muchas operaciones y drawdown bajo, no solo el profit factor más alto. Si no hay candidatas que cumplan todo, el
 banco puede quedar vacío; el registro indica cuántas se excluyeron. Desactivar
 el filtro permite guardar candidatas que no han demostrado esos criterios, y no
 deben interpretarse como robustas.
 
-Con el modo estricto, la búsqueda de parámetros se limita al 60 % inicial de
-las barras y la validación walk-forward usa el 40 % final, que debe aportar al
-menos 30 operaciones. El perfil se calcula sobre el tramo de búsqueda y examina
+Con el modo estricto, la búsqueda de parámetros se limita al 50 % inicial de
+las barras (entrenamiento), la validación walk-forward usa el siguiente 30 %
+y el 20 % final es holdout intocable. El perfil se calcula sobre el tramo de búsqueda y examina
 cada parámetro activo. Los veredictos antiguos se invalidan. En estrategias
 generadas con métodos anteriores, recalcular no convierte el histórico de
 validación en independiente: el WFE queda pendiente y hay que generar de nuevo
@@ -293,23 +296,24 @@ Esta función requiere la aplicación de escritorio: el navegador no ejecuta el
 motor financiero ni muestra resultados inventados. La lista contiene solo
 pruebas implementadas. «Reordenar trades» y «Simulación de drawdown» informan
 drawdown porcentual; las demás informan beneficio neto en dinero. En esas
-pruebas, «% pasó» es el porcentaje de iteraciones con beneficio neto positivo;
-en drawdown, es el porcentaje que no excedió 1,3 veces el drawdown base más
-5 puntos porcentuales. «PASS» requiere que al menos el 75 % de las iteraciones
-de beneficio sean positivas; en drawdown, el percentil 95 debe ser menor o
-igual a ese umbral. Cada prueba ejecuta 100 iteraciones, por lo que un 100 %
+pruebas, «% pasó» es el porcentaje de iteraciones con beneficio neto positivo.
+«PASS» requiere que al menos el 75 % de las iteraciones de beneficio sean
+positivas; en drawdown, el percentil 95 debe quedar por debajo de 1,5 veces
+el drawdown observado más 3 puntos, y nunca por encima del 30 %. Un 100 %
 describe esa muestra y no garantiza resultados futuros.
 
 ### Robustez (SPP/Perf) y Perfil de optimización
 
-- **SPP** ejecuta cinco pruebas de estrés de señales y parámetros; cada una
-  mide el cambio absoluto del beneficio neto. «PASS» exige un impacto menor del
-  10 % en todas; una alerta tampoco califica para el filtro estricto. Las
-  entradas aleatorias se repiten con 20 semillas y se usa el peor impacto.
-- **Perfil de optimización** barre cada parámetro activo; para calificar, cada
-  eje debe mantener al menos la mitad del rango dentro del 80 % del mejor
-  beneficio. Es una comprobación unidimensional, no una prueba conjunta de
-  todas las combinaciones.
+- **SPP** perturba todos los parámetros a la vez ±10 % en 20 intentos. La
+  puerta es que la ventaja aguante: «PASS» si la mediana conserva al menos la
+  mitad del beneficio y el 60 % de los intentos sigue ganando. Revertir
+  señales o usar la opuesta son controles de diagnóstico, no puerta.
+- **Perfil de optimización** barre cada parámetro activo entre 0,6× y 1,7×
+  de su valor. «Meseta» es una zona contigua ancha de valores vecinos que
+  ganan parecido (al menos el 70 % del mejor); «puntual» es que solo un pico
+  estrecho gana. Para calificar no puede haber picos puntuales y la mayoría
+  de parámetros debe estar en meseta. Es una comprobación unidimensional, no
+  una prueba conjunta de todas las combinaciones.
 
 ### Optimizador
 

@@ -21,7 +21,7 @@ import type { WeightingModel } from '../lib/api'
 import { TableSkeleton } from '../components/TableSkeleton'
 import { EquityChart } from '../components/EquityChart'
 import { StatCard, StatRow } from '../components/StatCard'
-import { fmtMoney, fmtNum } from '../lib/utils'
+import { fmtBytes, fmtMoney, fmtNum } from '../lib/utils'
 import { detectSymbolFromFileName } from '../lib/importDetect'
 
 const selectCls = 'h-8 rounded-md border border-border-input bg-surface px-2 text-sm'
@@ -308,8 +308,6 @@ export function S21DataManager() {
   const [pendienteSymbol, setPendienteSymbol] = useState<number>(1)
   const [calidad, setCalidad] = useState<ImportQuality | null>(null)
   const [calidadTicks, setCalidadTicks] = useState<TickImportQuality | null>(null)
-  const [destinos, setDestinos] = useState<Record<number, string[]>>({})
-  const [tfResample, setTfResample] = useState<Record<number, string>>({})
   const fileRef = useRef<HTMLInputElement>(null)
   const [progresoTicks, setProgresoTicks] = useState<ImportTicksProgress | null>(null)
   const [inicioImport, setInicioImport] = useState<number | null>(null)
@@ -325,15 +323,7 @@ export function S21DataManager() {
   }, [inicioImport])
 
   useEffect(() => {
-    api.listDataFiles().then(async fs => {
-      setFiles(fs)
-      // que temporalidades admite cada dataset
-      const pares = await Promise.all(
-        fs.map(async f => [f.id, await api.listResampleTargets(f.timeframe)] as const))
-      const mapa: Record<number, string[]> = {}
-      for (const [id, ts] of pares) mapa[id] = ts
-      setDestinos(mapa)
-    })
+    api.listDataFiles().then(fs => setFiles(fs))
     api.listSymbols().then(ss => {
       const map: Record<number, string> = {}
       ss.forEach(s => { map[s.id] = s.name })
@@ -353,7 +343,7 @@ export function S21DataManager() {
 
   async function hacerImportarBarras(ruta: string, symbolId: number) {
     const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, symbolId)
-    setFiles(prev => [...(prev ?? []), dataset])
+    setFiles(prev => [...(prev ?? []).filter(f => f.id !== dataset.id), dataset])
     setCalidad(calidad)
     setCalidadTicks(null)
     setNotice(
@@ -498,21 +488,6 @@ export function S21DataManager() {
       setNotice(
         `Importado ${f.name} como ${symbols[id] ?? ''}: ` +
         `${fmtNum(df.nBars, 0)} barras listas (símbolo detectado del fichero).`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function onResample(id: number) {
-    const tf = tfResample[id]
-    if (!tf) return
-    setBusy(true); setNotice(null)
-    try {
-      const df = await api.resampleDataset(id, tf)
-      setFiles(prev => [...(prev ?? []), df])
-      setNotice(`Resampleado a ${tf}: ${fmtNum(df.nBars, 0)} barras. Ya puedes usarlo para generar.`)
-    } catch (e) {
-      setNotice(`No se pudo resamplear: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
     }
@@ -751,7 +726,7 @@ export function S21DataManager() {
                         ? `${fmtNum(df.nTicks ?? df.nBars, 0)} ticks`
                         : `${fmtNum(df.nBars, 0)} barras`}
                     </td>
-                    <td className="px-3 py-2 font-mono">{fmtNum(df.compressedBytes / 1e6, 1)} MB</td>
+                    <td className="px-3 py-2 font-mono">{fmtBytes(df.compressedBytes)}</td>
                     <td className="px-3 py-2">
                       <Badge tone={df.status === 'ready' ? 'pass' : 'running'}
                         label={df.status === 'ready' ? 'LISTO' : '…'} />
@@ -760,24 +735,6 @@ export function S21DataManager() {
                       <div className="flex items-center gap-1">
                         {esTicks(df) && (
                           <span className="text-xs text-muted">guardados localmente</span>
-                        )}
-                        {!esTicks(df) && (destinos[df.id]?.length ?? 0) > 0 && (
-                          <>
-                            <select
-                              className="h-7 rounded-md border border-border-input bg-surface px-1 font-mono text-xs"
-                              aria-label={`Temporalidad destino para ${symName(df.symbolId)} ${df.timeframe}`}
-                              value={tfResample[df.id] ?? ''}
-                              onChange={e => setTfResample({ ...tfResample, [df.id]: e.target.value })}>
-                              <option value="">a…</option>
-                              {destinos[df.id].map(t => <option key={t} value={t}>{t}</option>)}
-                            </select>
-                            <Button size="sm" variant="ghost" loading={busy}
-                              disabled={!tfResample[df.id]}
-                              onClick={() => void onResample(df.id)}
-                              aria-label={`Resamplear ${symName(df.symbolId)} ${df.timeframe}`}>
-                              Resamplear
-                            </Button>
-                          </>
                         )}
                         {!esTicks(df) && (
                           <Button size="sm" variant="ghost" loading={busy}

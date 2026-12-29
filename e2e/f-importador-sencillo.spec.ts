@@ -15,6 +15,11 @@ test.describe('Importador sencillo', () => {
     await expect(page.getByLabel(/Símbolo de destino de la importación/)).toHaveCount(0)
     await expect(page.getByText(/El símbolo y la temporalidad se detectan del fichero/)).toBeVisible()
     await expect(page.getByText(/hora del servidor de MT5/)).toBeVisible()
+    // Sin «Resamplear» (conclusión de Jesús, 2026-12-29) y tamaño legible
+    // en KB/MB, nunca «0,0 MB» con datos dentro.
+    await expect(page.getByRole('button', { name: /Resamplear/ })).toHaveCount(0)
+    await expect(page.getByText(/0[.,]0 MB/)).toHaveCount(0)
+    await expect(page.getByText(/\d+ (KB|MB|GB)/).first()).toBeVisible()
   })
 
   test('detecta el símbolo del nombre MT5 y no pregunta nada', async ({ page }) => {

@@ -424,6 +424,9 @@ pub fn import_csv_registered(
     let file_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
     let qfn_path = app_dir.join(format!("{file_name}_{timeframe}.qfn"));
     Qfn::write(&qfn_path, &bars).map_err(|e| e.to_string())?;
+    // Tamaño real de la copia local: devolver 0 hacía que la tabla
+    // enseñara «0,0 MB» con 42.698 barras importadas (2026-12-29).
+    let bytes_locales = std::fs::metadata(&qfn_path).map(|m| m.len() as i64).unwrap_or(0);
 
     db.execute(
         "insert into data_files (symbol_id, timeframe, storage_kind, file_path, compressed_bytes, n_bars, date_from, date_to, status, created_at)
@@ -432,7 +435,7 @@ pub fn import_csv_registered(
             compressed_bytes = excluded.compressed_bytes, n_bars = excluded.n_bars,
             date_from = excluded.date_from, date_to = excluded.date_to, status = 'ready'",
         q![symbol_id, timeframe, qfn_path.to_string_lossy(),
-           std::fs::metadata(&qfn_path).map(|m| m.len() as i64).unwrap_or(0),
+           bytes_locales,
            report.n_bars, report.date_from, report.date_to, now_ts()],
     ).map_err(|e| e.to_string())?;
     let id = db.last_insert_rowid();
@@ -454,7 +457,7 @@ pub fn import_csv_registered(
     Ok((
         DataFileRow {
             id, symbol_id, timeframe: timeframe.to_string(), storage_kind: "imported_csv".into(),
-            compressed_bytes: 0, n_bars: report.n_bars, n_ticks: 0, source_name: None,
+            compressed_bytes: bytes_locales, n_bars: report.n_bars, n_ticks: 0, source_name: None,
             date_from: Some(report.date_from), date_to: Some(report.date_to),
             status: "ready".into(), created_at: now_ts(),
         },
@@ -1348,79 +1351,6 @@ pub fn export_strategy(
 }
 
 // ── settings mínimos ─────────────────────────────────────────────────
-
-/// Resamplea un dataset a otra temporalidad mayor y lo registra como dataset nuevo.
-///
-/// Con un solo historico m1 se pueden sacar m5, m15, h1, d1... sin volver a
-/// descargar nada.
-#[tauri::command]
-pub fn resample_dataset(
-    app: AppHandle,
-    state: State<AppState>,
-    data_file_id: i64,
-    target_tf: String,
-) -> Result<DataFileRow, String> {
-    let (symbol_id, source_tf, path, storage_kind) = {
-        let db = state.db.lock();
-        let row: (i64, String, String, String) = db
-            .query_row(
-                "select symbol_id, timeframe, file_path, storage_kind from data_files where id = ?1",
-                q![data_file_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dataset {data_file_id} no encontrado"))?;
-        row
-    };
-    if storage_kind == "mt5_ticks" {
-        return Err("un dataset de ticks no se resamplea como velas; generar velas desde ticks es una iteración posterior".into());
-    }
-    let bars = datastore::Qfn::read(std::path::Path::new(&path))
-        .map_err(|e| format!("no se pudo leer el dataset: {e}"))?;
-    let resampleados = datastore::resample(&bars, &source_tf, &target_tf)?;
-    if resampleados.is_empty() {
-        return Err("el resample no ha producido barras".into());
-    }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).ok();
-    let nombre = format!("resample_{}_{}", data_file_id, target_tf);
-    let qfn_path = dir.join(format!("{nombre}.qfn"));
-    datastore::Qfn::write(&qfn_path, &resampleados).map_err(|e| e.to_string())?;
-
-    let date_from = resampleados.first().map(|b| b.time).unwrap_or(0);
-    let date_to = resampleados.last().map(|b| b.time).unwrap_or(0);
-    let db = state.db.lock();
-    db.execute(
-        "insert into data_files (symbol_id, timeframe, storage_kind, file_path, compressed_bytes, n_bars, date_from, date_to, status, created_at)
-         values (?1, ?2, 'local_qfd', ?3, ?4, ?5, ?6, ?7, 'ready', ?8)
-         on conflict do update set file_path = excluded.file_path,
-            compressed_bytes = excluded.compressed_bytes, n_bars = excluded.n_bars,
-            date_from = excluded.date_from, date_to = excluded.date_to, status = 'ready'",
-        q![symbol_id, target_tf, qfn_path.to_string_lossy(),
-           std::fs::metadata(&qfn_path).map(|m| m.len() as i64).unwrap_or(0),
-           resampleados.len() as i64, date_from, date_to, now_ts()],
-    )
-    .map_err(|e| e.to_string())?;
-    let id = db.last_insert_rowid();
-    drop(db);
-    Ok(DataFileRow {
-        id, symbol_id, timeframe: target_tf, storage_kind: "local_qfd".into(),
-        compressed_bytes: std::fs::metadata(&qfn_path).map(|m| m.len() as i64).unwrap_or(0),
-        n_bars: resampleados.len() as i64, n_ticks: 0, source_name: None,
-        date_from: Some(date_from), date_to: Some(date_to),
-        status: "ready".into(), created_at: now_ts(),
-    })
-}
-
-/// Temporalidades a las que se puede resamplear un dataset.
-#[tauri::command]
-pub fn list_resample_targets(timeframe: String) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({
-        "targets": datastore::tf_targets(&timeframe),
-        "origen": timeframe,
-    }))
-}
 
 // ── Custom Analysis: enlace con scripts de Python ──────────────────
 
@@ -2986,7 +2916,10 @@ mod tests {
             [],
         ).unwrap();
         conn.execute(
-            "update strategies set robust_detail = '{\"calificado\":true,\"datasetId\":1,\"methodVersion\":3}' where id = 1",
+            &format!(
+                "update strategies set robust_detail = '{{\"calificado\":true,\"datasetId\":1,\"methodVersion\":{}}}' where id = 1",
+                crate::engine::verdicts::ROBUSTNESS_VERSION
+            ),
             [],
         ).unwrap();
         let bank = list_bank_rows(&conn).unwrap();
@@ -3133,6 +3066,10 @@ mod tests {
         assert!(qfn.exists(), "falta el fichero QFN");
         let bars = crate::engine::datastore::Qfn::read(&qfn).unwrap();
         assert_eq!(bars.len(), 500);
+        // el tamaño devuelto es el real de la copia local, no 0 («0,0 MB»)
+        assert_eq!(row.compressed_bytes,
+            std::fs::metadata(&qfn).unwrap().len() as i64);
+        assert!(row.compressed_bytes > 0);
 
         // y el dataset esta en la base de datos
         let (n, kind): (i64, String) = conn

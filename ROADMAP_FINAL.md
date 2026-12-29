@@ -504,6 +504,22 @@ e invalidación al editar la regla; aviso de comparaciones múltiples con el
 número de candidatos probados. Queda pendiente la calibración final con
 ticks/paridad MT5 (R2.5–R2.7) y la revisión en Windows.
 
+**Calibración con datos reales (2026-12-29):** dos generaciones en release
+en el Windows de Jesús (GBPUSD H1 semilla 1000 y H4 cruce de medias semilla
+555, PF ≥ 1,15, DD ≤ 35 %, robustez estricta) dieron 0/100 calificadas,
+con perfil puntual en 99–100/100 y SPP frágil en 96–98/100: los umbrales
+eran inalcanzables, no exigentes. Se calibró sin falsos PASS: perfil con
+barrido local 0,6×–1,7× y meseta alcanzable (zona contigua ≥ 30 % del
+rango al ≥ 70 % del mejor; puerta: sin puntuales y mayoría en meseta),
+SPP por retención de la ventaja (mediana ≥ mitad del beneficio y ≥ 60 %
+de perturbaciones rentables), límite Monte Carlo de drawdown 1,5× + 3
+con tope absoluto del 30 %, y búsqueda que acumula un pool triple y
+elige finalistas premiando evidencia y drawdown bajo con PF capado (un
+PF 999 con pocas operaciones ya no gana). WFE ≥ 50 %, mínimo de 30
+operaciones OOS, validación rentable y «sin evidencia nunca es PASS» no
+se tocaron. Versión del método de robustez: 4. Pendiente repetir la
+generación H4 semilla 555 en su Windows y comparar el diagnóstico.
+
 **Gate de fase:** overfitting, falta de datos y gates fallidos no producen falsos
 PASS; la recomendación no se confunde con garantía de rentabilidad.
 
@@ -613,7 +629,7 @@ Fases 0–6
 | D5 | Catálogo de reglas y complejidad por estrategia | **Aprobada el 2026-12-22:** 11 patrones actuales e indicadores previstos; máximo 3 condiciones de entrada por estrategia, sin contar SL/TP/trailing | H3 (diseño de regla) y H5 |
 | D6 | Demo exploratoria temprana y confirmación del mínimo de 8 semanas/50 cierres | **Aprobada el 2026-12-23:** sin Demo exploratoria temprana; la Demo va al final (H8) con mínimo de 8 semanas y 50 operaciones cerradas por estrategia | H8 |
 | D7 | Herramienta personal o producto publicable | **Aprobada el 2026-12-23:** herramienta personal, no producto publicable en 1.0; fuera licencia/publicación/soporte/instalador firmado como requisitos, con aviso de no garantía por honestidad | H8/R7.4 |
-| D8 | Presupuesto de CPU/RAM/tiempo en Windows y tamaño máximo operativo de datasets tick | **Pendiente** de medir en el Windows de Jesús en versión release (tiempo y memoria generando con el año de datos; incluye comprobar si el Banco sigue dando tirones en release, que en desarrollo podrían ser de su ordenador). No se fija sin esa medición | Cierre de H2/R0.5 |
+| D8 | Presupuesto de CPU/RAM/tiempo en Windows y tamaño máximo operativo de datasets tick | **Medido en la práctica el 2026-12-29** en el Windows de Jesús (equipo de 8 GB) en versión release: generar GBPUSD H1 sobre barras 2020–2026 tardó unos 10 s, CPU al 100 % (89 % la app), memoria estable y Banco sin tirones (el tirón era el modo desarrollo). No hay problema de recursos para el uso actual; presupuesto formal pendiente de confirmación de Jesús si se quiere fijar un número | Cierre de H2/R0.5 |
 | D9 | Tolerancias numéricas de paridad MT5 | **Pendiente** de fijar el margen máximo con un contraste de muchas operaciones. Primer contraste (2026-12-29, año de ticks GBPUSD): SophieQuant 2 operaciones −33,90 frente a Strategy Tester 2 operaciones −32,10; mismas operaciones y 1,80 de diferencia atribuible a costes supuestos. Con 2 operaciones no basta para fijar el umbral | H4/R2.6 |
 | D10 | Zona horaria del servidor y sesiones del broker para la muestra de referencia | **Resuelta el 2026-12-29:** el servidor de MT5 de Jesús va GMT+2 en invierno (01:58 en MT5 frente a 00:58 en Madrid) y previsiblemente GMT+3 en verano, el horario habitual de cierre de Nueva York; sesiones GBPUSD 00:00–23:59 hora servidor. SophieQuant trabaja en hora del servidor de MT5, la de los ticks importados: la hora de MT5 no se cambia, se adapta SophieQuant, para que las velas coincidan con MT5 | — (cerrada) |
 

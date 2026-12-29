@@ -1187,25 +1187,6 @@ export const api = {
     return { rows, kinds }
   },
 
-  /** Resamplea un dataset a una temporalidad mayor y lo registra. */
-  async resampleDataset(dataFileId: number, targetTf: string): Promise<DataFileRec> {
-    const r = await realStrict<DataFileRec>('resample_dataset', { dataFileId, targetTf })
-    if (!r) throw new Error('El resample real solo funciona en la app de escritorio.')
-    return r
-  },
-
-  /** Temporalidades a las que se puede resamplear un dataset. */
-  async listResampleTargets(timeframe: string): Promise<string[]> {
-    const r = await real<{ targets: string[] }>('list_resample_targets', { timeframe })
-    if (r?.targets) return r.targets
-    const todos = ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1', 'w1', 'mn1']
-    const min: Record<string, number> = {
-      m1: 1, m5: 5, m15: 15, m30: 30, h1: 60, h4: 240, d1: 1440, w1: 10080, mn1: 43200,
-    }
-    const f = min[timeframe] ?? 1
-    return todos.filter(t => (min[t] ?? 0) > f)
-  },
-
   /**
    * Abre el selector de ficheros nativo y devuelve la ruta elegida.
    * `extensions` filtra por tipo (p. ej. ['py']).

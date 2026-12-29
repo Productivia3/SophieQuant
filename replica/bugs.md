@@ -289,3 +289,45 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
 - Progreso de importación de ticks por bytes y ticks procesados, con tiempo transcurrido.
 - Warnings de compilación Rust: de 35 a 0 (lo solo-test va tras `#[cfg(test)]`, sin `allow` indiscriminados). Frontend sin warnings en `npm run build`.
 - Pendiente retest nativo en Windows de todo el paquete.
+
+### BUG-024: la robustez estricta no calificaba a nadie con datos reales
+
+- Severity: S2 (la generación con robustez estricta guardaba siempre 0).
+- Flow / case: Constructor, Windows en release, 2026-12-29.
+- Actual: GBPUSD H1 (barras 2020-01-02 a 2026-11-09, semilla 1000) 600
+  candidatas, 101 pasaron filtros, 0 guardadas; GBPUSD H4 cruce de medias
+  (semilla 555, objetivo 100) 432 candidatas, 100 pasaron filtros, 0
+  guardadas. Bloqueos: perfil puntual 99–100/100, SPP frágil 96–98/100,
+  Monte Carlo drawdown 32–71/100, WFE 35–63/100.
+- Evidence: `profile_shape` exigía meseta de al menos la mitad del rango
+  barrido (0,3×–2,5× del valor) al 80 % del mejor en la práctica en todos
+  los parámetros; SPP exigía impacto mediano <10 % perturbando todos los
+  parámetros ±10 % a la vez; el límite Monte Carlo de drawdown era
+  1,3× + 2 sobre el observado para un percentil 95; y la búsqueda paraba
+  con las primeras 100 que pasaban filtros de un presupuesto de 4000,
+  ordenando élites por profit factor bruto (PF 999 con pocas operaciones).
+- Status: **fix implemented; native retest pending** — calibración
+  2026-12-29 sin falsos PASS: perfil local 0,6×–1,7× con meseta alcanzable
+  (sin puntuales y mayoría en meseta), SPP por retención de la ventaja
+  (mediana ≥ mitad del beneficio y ≥60 % de perturbaciones rentables),
+  Monte Carlo drawdown 1,5× + 3 con tope absoluto 30 %, pool triple de
+  candidatas y finalistas por puntuación con PF capado que premia
+  evidencia y drawdown bajo. WFE ≥50 %, mínimo 30 operaciones OOS,
+  validación rentable y «sin evidencia nunca es PASS» intactos. Método de
+  robustez versión 4. Regresiones Rust de meseta razonable/pico frágil,
+  SPP que conserva la ventaja y selección que no premia PF absurdo.
+  Pendiente repetir en su Windows: GBPUSD H4 cruce de medias, objetivo
+  100, semilla 555, PF ≥1,15, DD <35 %, robustez estricta.
+
+### Conclusiones 2026-12-29: tamaño 0,0 MB y fuera «Resamplear»
+
+- Al importar barras EURUSD (42.698 barras H1 detectadas sin preguntar) la
+  tabla enseñaba «0,0 MB»: la fila devuelta llevaba `compressed_bytes` 0 y
+  la tabla formateaba siempre en MB. Corregido: tamaño real de la copia
+  local y `fmtBytes` (KB cuando es menos de 1 MB), con aserción en el test
+  de importación.
+- Jesús pidió quitar «Resamplear» de Importar datos («no creo que fuera una
+  acción que vaya a realizar»): fuera de la interfaz, de la API y de los
+  comandos Tauri, con su agregación muerta de `datastore` eliminada para no
+  dejar warnings. Las temporalidades se construyen desde ticks. Los
+  datasets ya importados no se tocan.

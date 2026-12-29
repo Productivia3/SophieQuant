@@ -677,11 +677,18 @@ pub fn opt_profile_all(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, St
 /// Forma del perfil a partir de valores y nets, sin trampas:
 /// - el mejor net debe ser positivo y finito;
 /// - «meseta» exige una zona CONTIGUA alrededor del mejor, de al menos
-///   3 puntos y la mitad del rango barrido, con nets ≥ 80 % del mejor,
-///   y el mejor no puede estar en un borde (si el pico está fuera del
-///   rango barrido, no sabemos si es meseta);
-/// - «unimodal» exige zona contigua ≥ 20 % del rango;
+///   4 puntos y el 30 % del rango barrido, con nets ≥ 70 % del mejor,
+///   y el mejor no puede estar en un borde salvo que la zona cubra casi
+///   todo el barrido (si el pico está fuera, no sabemos si es meseta);
+/// - «unimodal» exige zona contigua de 3 puntos y ≥ 15 % del rango;
 /// - en cualquier otro caso, «puntual».
+///
+/// Calibración 2026-12-29 con datos reales de Jesús (GBPUSD H1 y H4,
+/// 0/100 calificadas): el criterio anterior (mitad del rango 0,3×–2,5×
+/// al 80 % del mejor, en todos los parámetros) clasificaba puntual al
+/// 99–100 % de las candidatas. Era inalcanzable, no exigente: una meseta
+/// real es que los vecinos razonables del valor elegido sigan ganando
+/// parecido, no que medio universo de valores gane casi lo mismo.
 fn profile_shape(vals: &[f64], nets: &[f64]) -> (&'static str, f64, f64) {
     if vals.len() != nets.len() || vals.len() < 3 || nets.iter().any(|n| !n.is_finite()) {
         return ("puntual", vals.first().copied().unwrap_or(0.0), vals.first().copied().unwrap_or(0.0));
@@ -694,16 +701,16 @@ fn profile_shape(vals: &[f64], nets: &[f64]) -> (&'static str, f64, f64) {
         return ("puntual", vals[ib], vals[ib]);
     }
     let mut lo = ib;
-    while lo > 0 && nets[lo - 1] >= best * 0.8 { lo -= 1; }
+    while lo > 0 && nets[lo - 1] >= best * 0.7 { lo -= 1; }
     let mut hi = ib;
-    while hi + 1 < nets.len() && nets[hi + 1] >= best * 0.8 { hi += 1; }
+    while hi + 1 < nets.len() && nets[hi + 1] >= best * 0.7 { hi += 1; }
     let span = vals[vals.len() - 1] - vals[0];
     let width = vals[hi] - vals[lo];
     let puntos = hi - lo + 1;
-    let shape = if span > 0.0 && puntos >= 3 && width >= span * 0.5
+    let shape = if span > 0.0 && puntos >= 4 && width >= span * 0.3
         && ((ib > 0 && ib + 1 < vals.len()) || width >= span * 0.9) {
         "meseta"
-    } else if span > 0.0 && puntos >= 2 && width >= span * 0.2 {
+    } else if span > 0.0 && puntos >= 3 && width >= span * 0.15 {
         "unimodal"
     } else {
         "puntual"
@@ -720,8 +727,12 @@ fn opt_profile_axis(core: &StrategyCore, cfg: &EngineCfg, slot: usize) -> Result
     let train = train_bars(&core.bars);
     let n = 12;
     let base = base_value.abs().max(0.5);
+    // Barrido local alrededor del valor elegido (0,6× a 1,7×): el perfil
+    // pregunta si los vecinos razonables aguantan, no si un valor tres
+    // veces mayor también gana. El barrido antiguo (0,3× a 2,5×) hacía
+    // «puntual» a casi todo con datos reales (2026-12-29).
     let mut vals: Vec<f64> = (0..n)
-        .map(|i| round2(base * (0.3 + 2.2 * i as f64 / (n - 1) as f64)).max(0.1))
+        .map(|i| round2(base * (0.6 + 1.1 * i as f64 / (n - 1) as f64)).max(0.1))
         .collect();
     vals.dedup();
     let mut points: Vec<Value> = Vec::new();
@@ -1352,8 +1363,12 @@ fn mc_dd_value(test: &str, dds: Vec<f64>, base_dd: f64, base_profitable: bool) -
     let p95 = pct(&s, 0.95);
     // Puerta doble: no empeorar mucho frente a lo observado y, en absoluto,
     // un drawdown probable por encima del 30 % no aprueba aunque el
-    // observado ya fuese malo.
-    let limit = (base_dd * 1.3 + 2.0).min(30.0);
+    // observado ya fuese malo. El p95 del remuestreo supera casi siempre
+    // al drawdown observado (es un percentil alto, no la mediana), así
+    // que el margen relativo es 1,5× + 3 puntos; con 1,3× + 2 fallaban
+    // 71/100 candidatas reales en H4 (2026-12-29). El tope absoluto del
+    // 30 % no se toca.
+    let limit = (base_dd * 1.5 + 3.0).min(30.0);
     let finite = dds.iter().all(|d| d.is_finite()) && base_dd.is_finite();
     let ok = base_profitable && finite && p95 <= limit;
     let pass_rate = dds.iter().filter(|d| **d <= limit).count() as f64 / dds.len().max(1) as f64;
@@ -1425,10 +1440,11 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
     for (key, label, sigs) in &variants {
         let net = match (*key, sigs) {
             ("param_permute", _) => {
-                // 20 perturbaciones deterministas; manda la mediana del
-                // impacto, no una sola semilla con suerte. La salida
+                // 20 perturbaciones deterministas de TODOS los parámetros
+                // a la vez (±10 %); manda la mediana del beneficio
+                // perturbado, no una sola semilla con suerte. La salida
                 // perturbada se aplica en la configuración de ejecución.
-                let mut impacts: Vec<f64> = Vec::new();
+                let mut nets: Vec<f64> = Vec::new();
                 for k in 0..20u64 {
                     let mut rr = Rng::new(82731 + k);
                     let perturbada = perturb_rule(&rule, &mut || rr.next());
@@ -1438,13 +1454,9 @@ pub fn spp(core: &StrategyCore, cfg: &EngineCfg) -> Result<Value, String> {
                     cfg_p.trailing_atr_mult = perturbada.exit.trailing_atr_mult;
                     let sigs2 = evaluate_rule(&perturbada, train).unwrap_or_default();
                     let net = backtest::run_signals(train, &sigs2, &atr_vals, &cfg_p).metrics.net_profit;
-                    impacts.push(if net.is_finite() {
-                        (100.0 * (net - net0).abs() / net0.abs().max(1.0)).min(999.0)
-                    } else { 999.0 });
+                    nets.push(if net.is_finite() { net } else { f64::NEG_INFINITY });
                 }
-                impacts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let mediana = impacts[impacts.len() / 2];
-                results.push(spp_result(key, label, mediana));
+                results.push(spp_param_result(key, label, net0, &nets));
                 continue;
             }
             ("random_entry", _) => {
@@ -1497,11 +1509,58 @@ fn spp_overall(results: &[Value]) -> &'static str {
 }
 
 fn spp_result(key: &str, label: &str, impact: f64) -> Value {
+    // Solo para los controles de diagnóstico (revertir, opuesta,
+    // aleatorias): su «impacto» se enseña, no aprueba ni bloquea.
     let impact = impact.min(999.0);
     let verdict = if impact < 10.0 { "pass" } else if impact < 25.0 { "warn" } else { "fail" };
     json!({
         "key": key, "label": label, "impactPct": round1(impact), "verdict": verdict,
-        "gate": key == "param_permute",
+        "gate": false,
+    })
+}
+
+/// Puerta SPP calibrada (2026-12-29): perturbar TODOS los parámetros a la
+/// vez ±10 % y exigir que el beneficio apenas se mueva (<10 %) tumbaba al
+/// 96–98 % de las candidatas reales. Lo que debe aguantar no es la cifra
+/// exacta, sino la ventaja: aprueba si la mediana perturbada conserva al
+/// menos la mitad del beneficio y al menos el 60 % de las perturbaciones
+/// siguen ganando. Avisa si la mediana sigue en positivo pero por debajo
+/// de la mitad. Si la mediana pierde, es frágil de verdad: fail.
+fn spp_param_verdict(net0: f64, nets: &[f64]) -> &'static str {
+    if nets.is_empty() || !net0.is_finite() || net0 <= 0.0
+        || nets.iter().any(|n| !n.is_finite()) {
+        return "fail";
+    }
+    let mut ordenados = nets.to_vec();
+    ordenados.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mediana = ordenados[ordenados.len() / 2];
+    let rentables = nets.iter().filter(|n| **n > 0.0).count() as f64 / nets.len() as f64;
+    if mediana >= net0 * 0.5 && rentables >= 0.6 {
+        "pass"
+    } else if mediana > 0.0 && rentables >= 0.5 {
+        "warn"
+    } else {
+        "fail"
+    }
+}
+
+fn spp_param_result(key: &str, label: &str, net0: f64, nets: &[f64]) -> Value {
+    let mut ordenados = nets.to_vec();
+    ordenados.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mediana = ordenados.get(ordenados.len() / 2).copied().unwrap_or(f64::NEG_INFINITY);
+    let rentables = if nets.is_empty() { 0.0 } else {
+        nets.iter().filter(|n| **n > 0.0).count() as f64 / nets.len() as f64 * 100.0
+    };
+    // Impacto a la baja de la mediana: cuánto beneficio se pierde al
+    // mover los parámetros. Mejorar al perturbar no es fragilidad.
+    let impact = if mediana.is_finite() && net0 > 0.0 {
+        (100.0 * (net0 - mediana).max(0.0) / net0).min(999.0)
+    } else { 999.0 };
+    json!({
+        "key": key, "label": label, "impactPct": round1(impact),
+        "verdict": spp_param_verdict(net0, nets), "gate": true,
+        "medianaNet": if mediana.is_finite() { round2(mediana) } else { -999999.0 },
+        "rentablesPct": round1(rentables),
     })
 }
 
@@ -2184,6 +2243,39 @@ mod tests {
             json!({"key":"param_permute","verdict":"pass"}),
         ];
         assert_eq!(spp_overall(&results), "pass");
+    }
+
+    #[test]
+    fn calibracion_perfil_meseta_razonable_pasa_y_pico_fragil_no() {
+        // Barrido local 0,6×–1,7× de un valor 20: vecinos que ganan
+        // parecido en una zona ancha = meseta alcanzable.
+        let vals: Vec<f64> = (0..12).map(|i| 12.0 + i as f64 * 2.0).collect();
+        let meseta = vec![-20.0, 10.0, 45.0, 72.0, 88.0, 100.0, 95.0, 90.0, 78.0, 40.0, 5.0, -30.0];
+        assert_eq!(profile_shape(&vals, &meseta).0, "meseta");
+        // Solo un valor gana y los vecinos se hunden: pico frágil.
+        let pico = vec![-50.0, -40.0, -30.0, -20.0, -10.0, 100.0, -15.0, -25.0, -35.0, -45.0, -55.0, -60.0];
+        assert_eq!(profile_shape(&vals, &pico).0, "puntual");
+        // Colina suave pero estrecha: unimodal, ni meseta ni pico.
+        let colina = vec![-40.0, -20.0, 0.0, 20.0, 75.0, 100.0, 85.0, 30.0, 0.0, -20.0, -40.0, -60.0];
+        assert_eq!(profile_shape(&vals, &colina).0, "unimodal");
+    }
+
+    #[test]
+    fn calibracion_spp_conserva_la_ventaja_no_la_cifra_exacta() {
+        // Mediana conserva el 70 % y casi todas ganan: aprueba aunque el
+        // impacto supere el antiguo 10 %.
+        let aguanta: Vec<f64> = (0..20).map(|i| 55.0 + i as f64 * 2.0).collect();
+        assert_eq!(spp_param_verdict(100.0, &aguanta), "pass");
+        // Mediana positiva pero por debajo de la mitad: aviso, no pase.
+        let floja: Vec<f64> = (0..20).map(|i| 5.0 + i as f64 * 2.0).collect();
+        assert_eq!(spp_param_verdict(100.0, &floja), "warn");
+        // Al mover los parámetros se pierde: frágil de verdad.
+        let fragil: Vec<f64> = (0..20).map(|i| -60.0 + i as f64 * 2.0).collect();
+        assert_eq!(spp_param_verdict(100.0, &fragil), "fail");
+        // Sin evidencia o con no finitos nunca aprueba.
+        assert_eq!(spp_param_verdict(100.0, &[]), "fail");
+        assert_eq!(spp_param_verdict(100.0, &[f64::NAN; 20]), "fail");
+        assert_eq!(spp_param_verdict(-10.0, &aguanta), "fail");
     }
 
     #[test]

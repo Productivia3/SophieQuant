@@ -213,9 +213,27 @@ fn base_filter_rank(candidate: &GenStrat, bcfg: &BuildConfig) -> (usize, f64, f6
     }
 
     // a igualdad de lo demás, preferir menos condiciones: más simple,
-    // menos overfitting (D5)
-    (passed, proximity, metrics.profit_factor,
+    // menos overfitting (D5). El PF va capado: un PF 999 (sin operaciones
+    // perdedoras, típico con pocas operaciones) no debe ganar a un PF 1,5
+    // con cientos de operaciones.
+    (passed, proximity, candidate_score(candidate),
      -(candidate.rule.conditions.len() as f64))
+}
+
+/// Puntuación de candidata para ordenar finalistas y élites sin premiar
+/// fragilidad: PF capado a 2 (un PF 999 con pocas operaciones es suerte,
+/// no ventaja), factor de evidencia por número de operaciones, penalización
+/// por drawdown y por complejidad. Solo ordena; las puertas de robustez
+/// siguen decidiendo quién se guarda.
+fn candidate_score(candidate: &GenStrat) -> f64 {
+    let m = &candidate.result.metrics;
+    if !m.profit_factor.is_finite() || !m.max_dd.is_finite() || m.net_profit <= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    let pf = m.profit_factor.min(2.0);
+    let evidencia = (m.n_trades as f64 / 100.0).min(1.0).sqrt();
+    pf * (0.4 + 0.6 * evidencia) - m.max_dd / 100.0
+        - 0.05 * candidate.rule.conditions.len() as f64
 }
 
 /// La población inicial explora compra y venta por igual (mitad y mitad).
@@ -447,6 +465,16 @@ pub fn build(
 ) -> BuildOutcome {
     let mut passed: Vec<GenStrat> = Vec::new();
     let n_target = bcfg.n_target.min(2000);
+    // Con robustez estricta el objetivo es de CALIFICADAS, no de primeras
+    // que pasan filtros: se acumula un pool triple y se sigue buscando
+    // hasta llenarlo o agotar el presupuesto. Antes la búsqueda paraba
+    // con las primeras 100 que pasaban filtros (432 candidatas de un
+    // presupuesto de 4000) y la robustez solo veía esas (2026-12-29).
+    let pool_target = if bcfg.por_robustez {
+        (n_target as usize).saturating_mul(3).max(n_target as usize)
+    } else {
+        n_target as usize
+    };
     let mut iterations_left: i64 = bcfg.n_iterations.max(200) as i64;
     // Con robustez estricta la búsqueda SOLO lee el entrenamiento (50 %):
     // validación y holdout no se usan para escoger parámetros.
@@ -492,7 +520,7 @@ pub fn build(
     let mut max_operaciones = 0u32;
 
     for gen in 0.. {
-        if passed.len() >= n_target as usize || iterations_left <= 0 || reporter.cancelled() { break }
+        if passed.len() >= pool_target || iterations_left <= 0 || reporter.cancelled() { break }
         // pausa: esperar sin gastar CPU hasta reanudar o cancelar
         while reporter.paused() && !reporter.cancelled() {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -553,8 +581,17 @@ pub fn build(
         elites.dedup_by(|a, b| a.rule == b.rule);
         elites.truncate(24);
         iterations_left -= current_gen.len() as i64;
-        passed.extend(batch.into_iter()
-            .take(n_target as usize - passed.len().min(n_target as usize)));
+        passed.extend(batch);
+        if bcfg.por_robustez {
+            // El pool conserva las menos frágiles según candidate_score;
+            // las mutaciones de la siguiente tanda salen de ahí.
+            passed.sort_by(|a, b| candidate_score(b)
+                .partial_cmp(&candidate_score(a)).unwrap_or(std::cmp::Ordering::Equal));
+            passed.dedup_by(|a, b| a.rule == b.rule);
+            passed.truncate(pool_target);
+        } else {
+            passed.truncate(n_target as usize);
+        }
 
         let p = if bcfg.n_iterations > 0 {
             (bcfg.n_iterations - iterations_left.max(0) as u32) as f64 / bcfg.n_iterations as f64
@@ -583,6 +620,12 @@ pub fn build(
     let mut robust_summary = None;
     let mut robust_groups: Vec<(String, u32)> = Vec::new();
     if bcfg.por_robustez && !passed.is_empty() {
+        // Finalistas: las n_target menos frágiles del pool. La robustez
+        // completa es cara; el pool amplio ya hizo la selección previa
+        // con candidate_score sobre entrenamiento.
+        passed.sort_by(|a, b| candidate_score(b)
+            .partial_cmp(&candidate_score(a)).unwrap_or(std::cmp::Ordering::Equal));
+        passed.truncate(n_target as usize);
         let evaluated = passed.len();
         robust_evaluated = evaluated;
         reporter.report(
@@ -623,7 +666,7 @@ pub fn build(
         }
         robust_qualified = qualified;
         let mut texto = format!(
-            "Robustez estricta: {qualified} de {evaluated} candidatos superaron todas las pruebas."
+            "Robustez estricta: {qualified} de {evaluated} finalistas superaron todas las pruebas (finalistas elegidos entre {pasaron_filtros} que pasaron filtros, premiando muchas operaciones y drawdown bajo, no solo profit factor)."
         );
         if !grupos.is_empty() {
             texto.push_str("\nQué bloqueó a las demás (una candidata puede fallar en varias cosas a la vez):");
@@ -992,6 +1035,28 @@ mod tests {
 
         assert!(near.0 == far.0);
         assert!(near.1 > far.1);
+    }
+
+    #[test]
+    fn la_seleccion_no_premia_pf_absurdo_con_pocas_operaciones() {
+        let candidata = |pf: f64, trades: u32, dd: f64| GenStrat {
+            rule: Rule::from_template(Template::MaCross, [10.0, 30.0, 0.0], Direction::Long),
+            name: "c".into(),
+            result: BacktestOutput {
+                metrics: Metrics {
+                    profit_factor: pf, n_trades: trades, max_dd: dd,
+                    net_profit: 100.0, ..Default::default()
+                },
+                ..Default::default()
+            },
+            robust: Robustness::default(),
+        };
+        // PF 999 con 21 operaciones (suerte) frente a PF 1,5 con 300.
+        assert!(candidate_score(&candidata(1.5, 300, 10.0))
+            > candidate_score(&candidata(999.0, 21, 10.0)));
+        // Y a igualdad, menos drawdown gana.
+        assert!(candidate_score(&candidata(1.5, 300, 5.0))
+            > candidate_score(&candidata(1.5, 300, 25.0)));
     }
 
     #[test]
