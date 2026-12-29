@@ -169,11 +169,20 @@ fn explicar_condicion(
         }
         Condition::AtrVolatility { period, lookback } => {
             let atr = indicators::atr(bars, *period as usize);
-            let media = indicators::sma(&atr, *lookback as usize);
-            let activa = atr[i] > media[i];
-            let disparo = i > 0 && atr[i - 1] <= media[i - 1] && activa;
+            // media solo sobre ATR válidos (los primeros son NaN y una SMA
+            // normal los propagaría), como hace el evaluador incremental
+            let media_en = |j: usize| -> f64 {
+                let validos: Vec<f64> = atr[..=j].iter().copied()
+                    .filter(|v| v.is_finite()).collect();
+                if validos.len() < *lookback as usize { return f64::NAN; }
+                let ventana = &validos[validos.len() - *lookback as usize..];
+                ventana.iter().sum::<f64>() / ventana.len() as f64
+            };
+            let media = media_en(i);
+            let activa = atr[i].is_finite() && media.is_finite() && atr[i] > media;
+            let disparo = i > 0 && atr[i - 1] <= media_en(i - 1) && activa;
             (format!("ATR {period} {} por encima de su media de {lookback} ({})",
-                num(atr[i], 5), num(media[i], 5)), activa, disparo)
+                num(atr[i], 5), num(media, 5)), activa, disparo)
         }
         Condition::Pattern { pattern } => {
             let desde = i.saturating_sub(2);
@@ -360,5 +369,16 @@ mod tests {
             assert!(expl.iter().any(|e| e["trigger"].as_bool().unwrap()),
                 "alguna condición dio la señal: {expl:?}");
         }
+    }
+
+    #[test]
+    fn explicacion_atr_sin_nan() {
+        // la media del ATR se calcula solo sobre valores válidos: los NaN
+        // iniciales no deben propagarse al detalle mostrado
+        let bars = barras_tendencia(400);
+        let cond = Condition::AtrVolatility { period: 14, lookback: 50 };
+        let e = explicar_condicion(&cond, Direction::Long, &bars, 200);
+        let detalle = e["detail"].as_str().unwrap();
+        assert!(!detalle.contains("NaN"), "detalle con NaN: {detalle}");
     }
 }
