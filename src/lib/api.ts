@@ -968,12 +968,15 @@ export const api = {
     return r
   },
 
-  async importDatasetFile(fileName: string, sizeBytes: number): Promise<DataFileRec> {
+  async importDatasetFile(
+    fileName: string, sizeBytes: number, symbolId = 1,
+  ): Promise<DataFileRec> {
     await delay(700)
     void sizeBytes
+    void fileName
     const df: DataFileRec = {
       id: 1000 + db.dataFiles.length,
-      symbolId: 1,
+      symbolId,
       timeframe: 'm1',
       storageKind: 'imported_csv',
       compressedBytes: Math.round(sizeBytes || 4_200_000),

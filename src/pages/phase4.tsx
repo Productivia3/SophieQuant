@@ -22,6 +22,7 @@ import { TableSkeleton } from '../components/TableSkeleton'
 import { EquityChart } from '../components/EquityChart'
 import { StatCard, StatRow } from '../components/StatCard'
 import { fmtMoney, fmtNum } from '../lib/utils'
+import { detectSymbolFromFileName } from '../lib/importDetect'
 
 const selectCls = 'h-8 rounded-md border border-border-input bg-surface px-2 text-sm'
 
@@ -293,7 +294,18 @@ export function S21DataManager() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [fmtSel, setFmtSel] = useState<'csv' | 'qfd'>('csv')
-  const [importSymbol, setImportSymbol] = useState<number>(1)
+  // Importación esperando elección de símbolo: solo cuando el nombre del
+  // fichero no lo deja claro (Jesús, 2026-12-29). En el caso normal el
+  // símbolo se detecta del nombre y no se pide nada.
+  const [pendiente, setPendiente] = useState<{
+    kind: 'barras' | 'ticks'
+    ruta: string | null
+    fileName: string
+    sizeBytes: number
+    candidate: string | null
+    ambiguous: boolean
+  } | null>(null)
+  const [pendienteSymbol, setPendienteSymbol] = useState<number>(1)
   const [calidad, setCalidad] = useState<ImportQuality | null>(null)
   const [calidadTicks, setCalidadTicks] = useState<TickImportQuality | null>(null)
   const [destinos, setDestinos] = useState<Record<number, string[]>>({})
@@ -329,23 +341,67 @@ export function S21DataManager() {
     })
   }, [])
 
-  /** Importa un CSV: en escritorio usa el selector nativo; en el navegador, el input. */
+  const nombreFichero = (ruta: string) => ruta.split(/[\\/]/).pop() ?? ruta
+
+  /** Símbolo detectado del nombre, o null si hay que preguntar. */
+  function detectarSimbolo(fileName: string) {
+    const det = detectSymbolFromFileName(fileName, Object.values(symbols))
+    if (!det.symbol) return { det, id: null as number | null }
+    const id = Number(Object.entries(symbols).find(([, n]) => n === det.symbol)?.[0])
+    return { det, id: Number.isFinite(id) ? id : null }
+  }
+
+  async function hacerImportarBarras(ruta: string, symbolId: number) {
+    const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, symbolId)
+    setFiles(prev => [...(prev ?? []), dataset])
+    setCalidad(calidad)
+    setCalidadTicks(null)
+    setNotice(
+      `Importado ${nombreFichero(ruta)} como ${symbols[symbolId] ?? ''}: ` +
+      `${fmtNum(dataset.nBars, 0)} barras ${dataset.timeframe} ` +
+      '(símbolo y temporalidad detectados del fichero).')
+  }
+
+  async function hacerImportarTicks(ruta: string, symbolId: number) {
+    setInicioImport(Date.now()); setSegundosImport(0); setProgresoTicks(null)
+    try {
+      const { dataset, calidad } = await api.importTicksMt5FromPath(
+        ruta, symbolId, p => setProgresoTicks(p))
+      setFiles(prev => {
+        const resto = (prev ?? []).filter(f => f.id !== dataset.id)
+        return [...resto, dataset]
+      })
+      setCalidadTicks(calidad)
+      setCalidad(null)
+      setNotice(
+        `Importados ${fmtNum(calidad.ticks, 0)} ticks de ${symbols[symbolId] ?? ''} ` +
+        `desde ${nombreFichero(ruta)}: guardados localmente en tu ordenador.`)
+    } finally {
+      setInicioImport(null)
+      setProgresoTicks(null)
+    }
+  }
+
+  /** Importar barras: el símbolo se detecta del nombre; solo se pregunta si no está claro. */
   async function importar() {
-    setBusy(true); setNotice(null)
+    setBusy(true); setNotice(null); setPendiente(null)
     try {
       const ruta = await api.pickCsvFile()
       if (!ruta) {
         // sin ruta: en el navegador usamos el input de ficheros; en escritorio
-        // significa que el usuario cancelo el dialogo nativo.
+        // significa que el usuario canceló el diálogo nativo.
         if (!api.isDesktop()) fileRef.current?.click()
-        setBusy(false)
         return
       }
-      const { dataset, calidad } = await api.importDatasetFileFromPath(ruta, importSymbol)
-      setFiles(prev => [...(prev ?? []), dataset])
-      setCalidad(calidad)
-      setCalidadTicks(null)
-      setNotice(`Importado ${ruta.split(/[\\/]/).pop()}: ${fmtNum(dataset.nBars, 0)} barras ${dataset.timeframe} (temporalidad detectada del fichero).`)
+      const { det, id } = detectarSimbolo(ruta)
+      if (id == null) {
+        setPendiente({
+          kind: 'barras', ruta, fileName: nombreFichero(ruta), sizeBytes: 0,
+          candidate: det.candidate, ambiguous: det.ambiguous,
+        })
+        return
+      }
+      await hacerImportarBarras(ruta, id)
     } catch (e) {
       setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -354,35 +410,54 @@ export function S21DataManager() {
   }
 
   /**
-   * Importa ticks exportados de MT5 al símbolo elegido. Solo en escritorio:
-   * los ticks se guardan en el disco local (.sqt) y en el navegador no se
-   * simula una importación que no ha ocurrido.
+   * Importar ticks de MT5: el símbolo se detecta del nombre. Solo en
+   * escritorio: los ticks se guardan en el disco local (.sqt) y en el
+   * navegador no se simula una importación que no ha ocurrido.
    */
   async function importarTicks() {
-    setBusy(true); setNotice(null)
+    setBusy(true); setNotice(null); setPendiente(null)
     try {
       if (!api.isDesktop()) {
-        setNotice('No se pudo importar: importar ticks MT5 requiere la aplicación de escritorio, porque los datos se guardan en tu ordenador.')
+        setNotice('No se pudo importar: importar ticks requiere la aplicación de escritorio, porque los datos se guardan en tu ordenador.')
         return
       }
       const ruta = await api.pickTickFile()
       if (!ruta) return
-      setInicioImport(Date.now()); setSegundosImport(0); setProgresoTicks(null)
-      const { dataset, calidad } = await api.importTicksMt5FromPath(
-        ruta, importSymbol, p => setProgresoTicks(p))
-      setFiles(prev => {
-        const resto = (prev ?? []).filter(f => f.id !== dataset.id)
-        return [...resto, dataset]
-      })
-      setCalidadTicks(calidad)
-      setCalidad(null)
-      setNotice(`Importados ${fmtNum(calidad.ticks, 0)} ticks de ${ruta.split(/[\\/]/).pop()}: guardados localmente.`)
+      const { det, id } = detectarSimbolo(ruta)
+      if (id == null) {
+        setPendiente({
+          kind: 'ticks', ruta, fileName: nombreFichero(ruta), sizeBytes: 0,
+          candidate: det.candidate, ambiguous: det.ambiguous,
+        })
+        return
+      }
+      await hacerImportarTicks(ruta, id)
     } catch (e) {
       setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
-      setInicioImport(null)
-      setProgresoTicks(null)
+    }
+  }
+
+  /** Confirma la importación pendiente con el símbolo elegido a mano. */
+  async function confirmarPendiente() {
+    if (!pendiente) return
+    const p = pendiente
+    setBusy(true); setNotice(null)
+    try {
+      if (p.ruta && p.kind === 'barras') await hacerImportarBarras(p.ruta, pendienteSymbol)
+      else if (p.ruta) await hacerImportarTicks(p.ruta, pendienteSymbol)
+      else {
+        // navegador: datos de ejemplo con el símbolo elegido
+        const df = await api.importDatasetFile(p.fileName, p.sizeBytes, pendienteSymbol)
+        setFiles(prev => [...(prev ?? []), df])
+        setNotice(`Importado ${p.fileName} como ${symbols[pendienteSymbol] ?? ''}: ${fmtNum(df.nBars, 0)} barras listas.`)
+      }
+      setPendiente(null)
+    } catch (e) {
+      setNotice(`No se pudo importar: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -405,13 +480,27 @@ export function S21DataManager() {
 
   async function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
-    if (!f) return
-    setBusy(true); setNotice(null)
-    const df = await api.importDatasetFile(f.name, f.size)
-    setFiles(prev => [...(prev ?? []), df])
-    setNotice(`Importado ${f.name}: ${fmtNum(df.nBars, 0)} barras listas.`)
-    setBusy(false)
     e.target.value = ''   // permite reimportar el mismo fichero
+    if (!f) return
+    setNotice(null); setPendiente(null)
+    const { det, id } = detectarSimbolo(f.name)
+    if (id == null) {
+      setPendiente({
+        kind: 'barras', ruta: null, fileName: f.name, sizeBytes: f.size,
+        candidate: det.candidate, ambiguous: det.ambiguous,
+      })
+      return
+    }
+    setBusy(true)
+    try {
+      const df = await api.importDatasetFile(f.name, f.size, id)
+      setFiles(prev => [...(prev ?? []), df])
+      setNotice(
+        `Importado ${f.name} como ${symbols[id] ?? ''}: ` +
+        `${fmtNum(df.nBars, 0)} barras listas (símbolo detectado del fichero).`)
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function onResample(id: number) {
@@ -466,36 +555,57 @@ export function S21DataManager() {
       actions={
         <>
           <Button variant="ghost" loading={busy} onClick={() => void importar()}>
-            <FileUp size={14} aria-hidden /> Importar CSV
+            <FileUp size={14} aria-hidden /> Importar barras
           </Button>
           <Button variant="ghost" loading={busy} onClick={() => void importarTicks()}>
-            <FileUp size={14} aria-hidden /> Importar ticks MT5
+            <FileUp size={14} aria-hidden /> Importar ticks
           </Button>
-          <div className="flex items-center gap-2">
-            <label className="text-xs text-muted" htmlFor="qdm-dest-sym">Importar a</label>
-            <select id="qdm-dest-sym" className={selectCls} value={importSymbol}
-              aria-label="Símbolo de destino de la importación"
-              onChange={e => setImportSymbol(+e.target.value)}>
-              {Object.entries(symbols).map(([id, name]) => (
-                <option key={id} value={id}>{name}</option>
-              ))}
-            </select>
-            <span className="text-xs text-muted">
-              la temporalidad se detecta del fichero
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <label className="text-xs text-muted" htmlFor="qdm-fmt">Formato</label>
-            <select id="qdm-fmt" className={selectCls} value={fmtSel}
-              onChange={e => setFmtSel(e.target.value as 'csv' | 'qfd')}>
-              <option value="csv">csv</option>
-              <option value="qfd">qfd</option>
-            </select>
-          </div>
         </>
       }>
       <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden"
         aria-label="Fichero CSV a importar" onChange={onImportFile} data-testid="qdm-file" />
+
+      <p className="mx-4 mb-2 text-xs text-muted">
+        El símbolo y la temporalidad se detectan del fichero; solo te pediremos
+        elegir si el nombre no lo deja claro. Las horas de tus datos son hora
+        del servidor de MT5, la misma que ves en MetaTrader.
+      </p>
+
+      {pendiente && (
+        <section className="mx-4 mb-3 rounded-md border border-border bg-surface p-3"
+          aria-label="Elegir símbolo de la importación">
+          <p className="mb-2 text-sm">
+            {pendiente.ambiguous
+              ? <>El nombre <b className="text-text">{pendiente.fileName}</b> menciona
+                  más de un símbolo, así que no lo importo a ciegas.</>
+              : pendiente.candidate
+                ? <>El nombre <b className="text-text">{pendiente.fileName}</b> parece
+                    de <b className="text-text">{pendiente.candidate}</b>, pero ese
+                    símbolo aún no existe en la app.</>
+                : <>No he podido detectar el símbolo en el nombre{' '}
+                    <b className="text-text">{pendiente.fileName}</b>.</>}
+            {' '}Elige a qué símbolo pertenecen estos datos:
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-xs text-muted" htmlFor="qdm-pend-sym">Símbolo</label>
+            <select id="qdm-pend-sym" className={selectCls} value={pendienteSymbol}
+              aria-label="Símbolo de estos datos"
+              onChange={e => setPendienteSymbol(+e.target.value)}>
+              {Object.entries(symbols).map(([id, name]) => (
+                <option key={id} value={id}>{name}</option>
+              ))}
+            </select>
+            <Button size="sm" variant="primary" loading={busy}
+              onClick={() => void confirmarPendiente()}>
+              Importar como {symbols[pendienteSymbol] ?? ''}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy}
+              onClick={() => setPendiente(null)}>
+              Cancelar
+            </Button>
+          </div>
+        </section>
+      )}
 
       {notice && (
         <p className={`mx-4 mb-2 rounded-md border p-3 text-sm ${
@@ -605,6 +715,15 @@ export function S21DataManager() {
       )}
 
       <div className="p-4">
+        <div className="mb-2 flex items-center justify-end gap-2">
+          <label className="text-xs text-muted" htmlFor="qdm-fmt">Formato al exportar</label>
+          <select id="qdm-fmt" className={selectCls} value={fmtSel}
+            aria-label="Formato al exportar"
+            onChange={e => setFmtSel(e.target.value as 'csv' | 'qfd')}>
+            <option value="csv">csv</option>
+            <option value="qfd">qfd</option>
+          </select>
+        </div>
         {!files ? <TableSkeleton /> : files.length === 0 ? (
           <EmptyState title="Sin datasets" hint="Importa un CSV o descarga histórico desde el módulo Datos." />
         ) : (

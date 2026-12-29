@@ -155,6 +155,7 @@ export function S26Docs() {
             <li>Colócalo en el símbolo y timeframe indicados, con los inputs por defecto. Si tu broker usa sufijo (por ejemplo <span className="font-mono">GBPUSD.r</span>), ajusta el símbolo esperado al nombre exacto. No lo coloques dos veces en el mismo símbolo: compartirían número mágico.</li>
             <li>Strategy Tester con ticks reales, mismo periodo y balance inicial que el backtest. Compara operaciones y beneficio: deben parecerse, no ser idénticos al céntimo.</li>
             <li>Guarda el informe del Tester anonimizado, con broker, zona horaria del servidor y especificación del símbolo, para cerrar la paridad con MT5.</li>
+            <li>Las horas que ves en SophieQuant son hora del servidor de MT5, la misma que muestra MetaTrader (en tu caso, una hora por delante de Madrid en invierno). No hay que cambiar nada en MT5: es SophieQuant quien se adapta a esa hora para que las velas coincidan.</li>
           </ol>
           <p className="mt-2 text-sm text-muted">
             El EA solo gestiona posiciones con su número mágico: las manuales y

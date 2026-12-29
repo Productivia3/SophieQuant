@@ -253,7 +253,7 @@ export function S02BuildConfig() {
           </Row>
           {hasData ? (
             <p className="flex items-center gap-1 text-xs text-success">
-              <Info size={12} aria-hidden /> Datos listos: {fmtBytes(dataForTimeframe.compressedBytes)} · {fmtDate(dataForTimeframe.dateFrom)} → {fmtDate(dataForTimeframe.dateTo)}
+              <Info size={12} aria-hidden /> Datos listos: {fmtBytes(dataForTimeframe.compressedBytes)} · {fmtDate(dataForTimeframe.dateFrom)} → {fmtDate(dataForTimeframe.dateTo)} (hora del servidor de MT5)
             </p>
           ) : (
             <p className="flex items-center gap-1 text-xs text-warning">
@@ -877,7 +877,7 @@ export function S05Strategy() {
               ? `: probada sobre ${s.lastRun.dataset.nBars?.toLocaleString('es-ES') ?? '—'} velas ${
                   s.lastRun.dataset.timeframe?.toUpperCase() ?? ''}${
                   s.lastRun.dataset.dateFrom && s.lastRun.dataset.dateTo
-                    ? ` del ${fmtDate(s.lastRun.dataset.dateFrom)} al ${fmtDate(s.lastRun.dataset.dateTo)}`
+                    ? ` del ${fmtDate(s.lastRun.dataset.dateFrom)} al ${fmtDate(s.lastRun.dataset.dateTo)} (hora del servidor de MT5)`
                     : ''}${
                   s.lastRun.dataset.sourceName
                     ? ` (fichero ${s.lastRun.dataset.sourceName})` : ''}.`
@@ -930,7 +930,7 @@ export function S05Strategy() {
               ejecución ocurre en el primer tick posterior.
               {tickDataset
                 ? ` Hay ${(tickDataset.nTicks ?? 0).toLocaleString('es-ES')} ticks importados de ${tickSymbolName ?? 'este símbolo'}.`
-                : ' Todavía no hay ticks importados para este símbolo: impórtalos en Datos con «Importar ticks MT5».'}
+                : ' Todavía no hay ticks importados para este símbolo: impórtalos en Datos con «Importar ticks».'}
               {!api.isDesktop() &&
                 ' En el navegador no se puede: requiere la aplicación de escritorio y tus datos locales, y no se simula ningún resultado.'}
             </p>

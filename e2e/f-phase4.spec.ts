@@ -56,7 +56,7 @@ test.describe('S21 Gestor de datos', () => {
   test('S21-E1 lista datasets y no simula exportación en navegador', async ({ page }) => {
     await page.goto('/#/data-manager')
     await expect(page.getByRole('table')).toBeVisible()
-    await page.getByLabel('Formato').selectOption('qfd')
+    await page.getByLabel('Formato al exportar').selectOption('qfd')
     await page.getByRole('button', { name: /exportar /i }).first().click()
     await expect(page.getByRole('alert')).toContainText(/requiere la aplicación de escritorio/i)
     await expect(page.getByText(/exportado a /i)).toHaveCount(0)
@@ -69,7 +69,7 @@ test.describe('S21 Gestor de datos', () => {
       mimeType: 'text/csv',
       buffer: Buffer.from('time,open,high,low,close,volume\n1697040000,1.09,1.10,1.08,1.095,100'),
     })
-    await expect(page.getByText(/importado gbpusd_m5_import/i)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/importado gbpusd_m5_import.*como gbpusd/i)).toBeVisible({ timeout: 15_000 })
     await expect(page.getByText(/barras listas/i)).toBeVisible()
     const body = await page.locator('body').textContent()
     expect(body).toMatch(/CSV importado/)
@@ -84,7 +84,7 @@ test.describe('S21 Gestor de datos', () => {
     await expect(filaTicks).toContainText(/ticks/)
     await expect(filaTicks.getByRole('button', { name: /exportar/i })).toHaveCount(0)
     // En navegador no se simula la importación: aviso honesto de escritorio.
-    await page.getByRole('button', { name: /importar ticks mt5/i }).click()
+    await page.getByRole('button', { name: /^importar ticks$/i }).click()
     await expect(page.getByRole('alert')).toContainText(/requiere la aplicación de escritorio/i)
     await expect(page.getByText(/importados .* ticks/i)).toHaveCount(0)
     const a11y = await new AxeConstructor({ page }).analyze()

@@ -88,19 +88,27 @@ criterios elegidos.
 
 ### Importar un archivo
 
-1. En el menú, abre **Importar datos** (en «Avanzado»).
-2. En **Importar a**, elige el símbolo al que corresponden los precios. La
-   temporalidad no se pide: el programa la detecta del propio fichero
-   (`m1`, `m5`, `m15`, `m30`, `h1`, `h4`, `d1` o `w1`) para que no puedas
-   etiquetarla mal. Las velas mensuales no se detectan, porque los meses no
-   duran lo mismo, y la importación lo dirá en vez de inventarla.
-3. Pulsa **Importar CSV** y selecciona el archivo en la ventana de Windows.
-4. Espera el mensaje de confirmación y revisa **Calidad del fichero importado**,
-   donde verás la temporalidad detectada.
-5. En la tabla, confirma que aparece el símbolo, la temporalidad, un número de
+1. En el menú, abre **Importar datos** (en «Avanzado»). Arriba solo hay dos
+   botones: **Importar barras** e **Importar ticks**.
+2. Pulsa el que corresponda y selecciona el archivo en la ventana de Windows.
+   No tienes que elegir símbolo ni temporalidad: el programa detecta el
+   símbolo del nombre del fichero (MT5 lo pone, por ejemplo
+   `GBPUSD_20260102...csv`, también con sufijo de broker tipo `GBPUSD.r`) y
+   la temporalidad del intervalo entre velas (`m1`, `m5`, `m15`, `m30`, `h1`,
+   `h4`, `d1` o `w1`), para que no puedas etiquetarlos mal. Solo si el nombre
+   no deja claro el símbolo, o ese símbolo aún no existe en la app, te
+   pedirá que elijas. Las velas mensuales no se detectan, porque los meses
+   no duran lo mismo, y la importación lo dirá en vez de inventarla.
+3. Espera el mensaje de confirmación y revisa **Calidad del fichero importado**,
+   donde verás el símbolo y la temporalidad detectados.
+4. En la tabla, confirma que aparece el símbolo, la temporalidad, un número de
    barras y el estado **LISTO**.
 
-Para los ticks de MT5 usa **Importar ticks MT5**: verás el progreso en
+Las horas de tus datos son **hora del servidor de MT5**, la misma que ves en
+MetaTrader: SophieQuant se adapta a esa hora, no al revés, para que las
+velas coincidan con las de MT5.
+
+Para los ticks de MT5 usa **Importar ticks**: verás el progreso en
 porcentaje, ticks procesados y tiempo, porque un año de ticks puede tardar
 minutos. Si el porcentaje avanza, está trabajando, no colgado.
 
@@ -413,7 +421,7 @@ al generar el EA antes de comparar resultados o plantearte usarlo.
 | **Cartera** | Comparar varias estrategias como conjunto. | Cuando ya tengas varias candidatas evaluadas. |
 | **Laboratorio** | Ver análisis agregados, historial y simulaciones. | Para consultar las estrategias del banco. |
 | **Datos** | Ver símbolos e históricos registrados. | Para consultar los datos cargados; usa «Importar histórico» para añadir un CSV. |
-| **Gestor de datos** | Importar CSV, crear temporalidades mayores y exportar datasets. | Para preparar históricos. |
+| **Gestor de datos** | Importar barras y ticks, crear temporalidades mayores y exportar datasets. | Para preparar históricos. |
 | **Exportar código** | Generar código MetaTrader 5. | Solo después de validar la estrategia y revisar supuestos. |
 | **Ajustes** | Modificar los metadatos de mercado que usa el motor. | Solo si sabes los valores de tu bróker. |
 | **Paridad / Sistema de diseño** | Pantallas de información y diseño del propio producto. | No son necesarias para el uso de trading. |

@@ -57,7 +57,7 @@ test.describe('Correcciones 2026-12-28', () => {
 
   test('importar datos no pide temporalidad y permite eliminar un dataset', async ({ page }) => {
     await page.goto('/#/data-manager')
-    await expect(page.getByText(/la temporalidad se detecta del fichero/i)).toBeVisible()
+    await expect(page.getByText(/El símbolo y la temporalidad se detectan del fichero/i)).toBeVisible()
     await expect(page.getByLabel(/Temporalidad de destino de la importación/i)).toHaveCount(0)
 
     const filas = page.locator('tbody tr')
