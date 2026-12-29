@@ -16,10 +16,11 @@ import { Badge } from '../components/Badge'
 import { StatCard, StatRow } from '../components/StatCard'
 import { EmptyState } from '../components/EmptyState'
 import { EquityChart } from '../components/EquityChart'
+import { StrategyTradesChart } from '../components/StrategyTradesChart'
 import { VerdictCard } from '../components/VerdictCard'
 import { HistoryPanel } from '../components/HistoryPanel'
 import { estadoTone, estadoTexto } from '../lib/verdicts'
-import type { StrategyVerdicts, MetricFilter, BuildMetric, RobustnessWeight, ExportVerificacion } from '../lib/api'
+import type { ChartSeries, StrategyVerdicts, MetricFilter, BuildMetric, RobustnessWeight, ExportVerificacion } from '../lib/api'
 import { BuildLog } from '../components/BuildLog'
 import { HelpTip } from '../components/HelpTip'
 import { fmtBytes, fmtDate, fmtMoney, fmtNum } from '../lib/utils'
@@ -744,7 +745,19 @@ export function S05Strategy() {
   const [tickResult, setTickResult] = useState<TickBacktestResult | null>(null)
   const [tickMsg, setTickMsg] = useState<string | null>(null)
   const [tickBusy, setTickBusy] = useState(false)
+  const [chart, setChart] = useState<ChartSeries | null>(null)
+  const [chartMsg, setChartMsg] = useState<string | null>(null)
   useEffect(() => { api.getStrategy(+id!).then(setS) }, [id])
+  useEffect(() => {
+    let alive = true
+    setChart(null); setChartMsg(null)
+    api.getStrategyChart(+id!)
+      .then(c => { if (alive) setChart(c) })
+      .catch(e => {
+        if (alive) setChartMsg(e instanceof Error ? e.message : String(e))
+      })
+    return () => { alive = false }
+  }, [id])
   useEffect(() => {
     if (!s) return
     let alive = true
@@ -907,6 +920,23 @@ export function S05Strategy() {
                 : 'Revisa las métricas y vuelve a ejecutar el backtest antes de usarla.'}
             </div>
           )}
+
+          <section className="rounded-md border border-border bg-surface p-3"
+            aria-label="Operaciones sobre el gráfico">
+            <h2 className="mb-1 text-base font-semibold">Operaciones sobre el gráfico</h2>
+            <p className="mb-2 text-xs text-muted">
+              Velas del periodo probado con las entradas y salidas del backtest
+              principal. Pulsa una flecha de compra o venta para ver los valores
+              de los indicadores y por qué se ejecutó esa orden.
+            </p>
+            {chart
+              ? <StrategyTradesChart series={chart} />
+              : chartMsg
+                ? <p className="text-sm text-muted" role="status">
+                    No se ha podido dibujar el gráfico: {chartMsg}
+                  </p>
+                : <p className="text-sm text-muted" role="status">Cargando gráfico…</p>}
+          </section>
 
           <div className="rounded-md border border-border bg-surface p-3">
             <h2 className="mb-2 text-base font-semibold">Curva de equity (backtest principal)</h2>

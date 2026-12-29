@@ -117,8 +117,8 @@ test.describe('Zona out-of-sample', () => {
 
   test('Z-H2 el gráfico de velas también la marca', async ({ page }) => {
     await page.goto('/#/strategy/3/chart')
-    await expect(page.locator('svg[role="img"]').first()).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByText(/zona sombreada es fuera de entrenamiento/i)).toBeVisible()
+    await expect(page.locator('svg[role="group"]').first()).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText(/validación \+ holdout/i).first()).toBeVisible()
   })
 
   test('Z-H3 la matriz no afirma una muestra suficiente con datos fake', async ({ page }) => {

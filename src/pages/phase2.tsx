@@ -9,6 +9,7 @@ import { Button } from '../components/Button'
 import { Badge } from '../components/Badge'
 import { EmptyState } from '../components/EmptyState'
 import { TableSkeleton } from '../components/TableSkeleton'
+import { StrategyTradesChart } from '../components/StrategyTradesChart'
 import { fmtMoney, fmtNum } from '../lib/utils'
 import {
   catalogo, etiquetaCondicion, metaDe, reglaSeed, validarRegla,
@@ -276,130 +277,37 @@ function Heatmap({ matrix }: { matrix: WfMatrixResult }) {
 
 /* ───────────────────────── S06 · Chart de operaciones ───────────── */
 
-interface Candle { o: number; h: number; l: number; c: number }
-
 export function S06Chart() {
   const params = useParams()
   const strategyId = +(params.id ?? 1)
   const [series, setSeries] = useState<ChartSeries | null>(null)
   const [name, setName] = useState('')
-  const [overlayOn, setOverlayOn] = useState<Record<string, boolean>>({ ema20: true, ema50: true, sma200: false })
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     api.getStrategy(strategyId).then(s => setName(s?.name ?? `#${strategyId}`))
     api.getStrategyChart(strategyId).then(setSeries)
+      .catch(e => setError(e instanceof Error ? e.message : String(e)))
   }, [strategyId])
 
   return (
     <Page title={name ? `${name} — operaciones` : '...'} icon={<Columns3 size={16} />}>
-      {!series ? <TableSkeleton rows={5} height={300} /> : (
+      {!series && !error ? <TableSkeleton rows={5} height={300} /> : (
         <div className="p-4">
           <div className="rounded-md border border-border bg-surface p-3">
-            <CandleChart candles={series.candles} trades={series.trades}
-              oosFrom={series.oosFrom} oosLabel={series.oosLabel}
-              overlays={series.overlays} overlayOn={overlayOn} />
+            {series
+              ? <StrategyTradesChart series={series} />
+              : <p className="text-sm text-muted" role="status">
+                  No se ha podido dibujar el gráfico: {error}
+                </p>}
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-3">
-            <span className="text-xs text-muted">
-              {series.trades.length} operaciones · marcadores teal = compra, rosa = venta.
-              {series.oosFrom != null && ' La zona sombreada es fuera de entrenamiento (validación + holdout): los parámetros no se eligieron con esos datos.'}
-            </span>
-            {(series.overlays ?? []).map(o => (
-              <label key={o.key} className="flex cursor-pointer items-center gap-1 text-xs text-muted">
-                <input type="checkbox" checked={overlayOn[o.key] !== false}
-                  aria-label={`Mostrar ${o.label}`}
-                  onChange={e => setOverlayOn({ ...overlayOn, [o.key]: e.target.checked })} />
-                <span aria-hidden className="inline-block h-0.5 w-4 rounded"
-                  style={{ background: OVERLAY_COLORS[o.key] ?? 'var(--color-accent)' }} />{o.label}
-              </label>
-            ))}
-          </div>
+          <p className="mt-2 text-xs text-muted">
+            El mismo gráfico está en la ficha de la estrategia, junto a sus
+            métricas. Pulsa una flecha para ver por qué se ejecutó esa orden.
+          </p>
         </div>
       )}
     </Page>
-  )
-}
-
-const OVERLAY_COLORS: Record<string, string> = {
-  ema20: 'var(--chart-buy)',
-  ema50: 'var(--color-accent)',
-  sma200: 'var(--color-warning)',
-}
-
-function CandleChart({ candles, trades, oosFrom, oosLabel, overlays, overlayOn }: {
-  candles: Candle[]
-  trades: ChartSeries['trades']
-  oosFrom?: number
-  oosLabel?: string
-  overlays?: ChartSeries['overlays']
-  overlayOn?: Record<string, boolean>
-}) {
-  const { w, h } = { w: 1000, h: 320 }
-  const pad = 6
-  const lo = Math.min(...candles.map(c => c.l))
-  const hi = Math.max(...candles.map(c => c.h))
-  const span = hi - lo || 1
-  const y = (v: number) => h - pad - ((v - lo) / span) * (h - pad * 2)
-  const x = (i: number) => (i / (candles.length - 1)) * w
-  const bw = Math.max(1.6, w / candles.length - 2)
-
-  const markers = trades.map((t, i) => ({
-    ...t, x: x(t.idx), yE: y(t.entry), yX: y(t.exit), key: i,
-  }))
-
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-[320px] w-full" role="img" aria-label="Gráfico de velas con operaciones">
-      {[0, 1, 2, 3, 4].map(g => (
-        <line key={g} x1={0} x2={w} y1={pad + (g * (h - pad * 2)) / 4} y2={pad + (g * (h - pad * 2)) / 4}
-          stroke="var(--chart-grid)" strokeWidth={1} />
-      ))}
-      {oosFrom != null && oosFrom > 0 && oosFrom < 1 && (
-        <>
-          <rect x={x(Math.round((1 - oosFrom) * (candles.length - 1)))} y={0}
-            width={w - x(Math.round((1 - oosFrom) * (candles.length - 1)))} height={h}
-            fill="var(--color-surface-raised)" opacity={0.9} />
-          <line x1={x(Math.round((1 - oosFrom) * (candles.length - 1)))} y1={0}
-            x2={x(Math.round((1 - oosFrom) * (candles.length - 1)))} y2={h}
-            stroke="var(--color-border-input)" strokeWidth={1} strokeDasharray="5 4" />
-        </>)}
-      {candles.map((c, i) => {
-        const up = c.c >= c.o
-        const color = up ? 'var(--chart-up)' : 'var(--chart-down)'
-        const xC = x(i)
-        return (
-          <g key={i}>
-            <line x1={xC} x2={xC} y1={y(c.h)} y2={y(c.l)} stroke={color} strokeWidth={1} />
-            <rect x={xC - bw / 2} width={bw}
-              y={Math.min(y(c.o), y(c.c))} height={Math.max(1.5, Math.abs(y(c.o) - y(c.c)))}
-              fill={color} />
-          </g>
-        )
-      })}
-      {(overlays ?? []).map(o => {
-        if (overlayOn && overlayOn[o.key] === false) return null
-        const pts: string[] = []
-        o.points.forEach((v, i) => {
-          if (v == null) return
-          pts.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`)
-        })
-        if (pts.length < 2) return null
-        return (
-          <polyline key={o.key} points={pts.join(' ')} fill="none"
-            stroke={OVERLAY_COLORS[o.key] ?? 'var(--color-accent)'}
-            strokeWidth={1.2} opacity={0.9} vectorEffect="non-scaling-stroke" />
-        )
-      })}
-      {markers.map(m => (
-        <g key={m.key}>
-          <circle cx={m.x} cy={m.yE} r={3.2}
-            fill={m.dir === 'buy' ? 'var(--chart-buy)' : 'var(--chart-sell)'} />
-          <line x1={m.x} x2={m.x} y1={m.yE} y2={m.yX} strokeDasharray="3 3"
-            stroke={m.dir === 'buy' ? 'var(--chart-buy)' : 'var(--chart-sell)'} strokeWidth={1} opacity={0.55} />
-          <circle cx={m.x} cy={m.yX} r={2.2}
-            fill="none" stroke={m.dir === 'buy' ? 'var(--chart-buy)' : 'var(--chart-sell)'} strokeWidth={1.2} />
-        </g>
-      ))}
-    </svg>
   )
 }
 

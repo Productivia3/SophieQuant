@@ -2661,48 +2661,14 @@ pub fn get_strategy_chart(state: State<AppState>, strategy_id: i64) -> Result<se
         let cfg = cfg_for_symbol(&db, strategy_id);
         (core, cfg)
     };
-    let out = crate::engine::backtest::run_rule(&core.bars, &core.effective_rule(&cfg), &cfg).unwrap_or_default();
-    // velas muestreadas (hasta 400) y trades mapeados al índice de vela muestreada
-    let step = (core.bars.len() / 400).max(1);
-    let sampled: Vec<&Bar> = core.bars.iter().step_by(step).collect();
-    let candles: Vec<serde_json::Value> = sampled.iter().map(|b| serde_json::json!({ "o": b.open, "h": b.high, "l": b.low, "c": b.close })).collect();
-
-    // ── overlays: medias calculadas sobre TODAS las barras y muestreadas
-    //    con el mismo paso que las velas, para que queden alineadas ──
-    let closes: Vec<f64> = core.bars.iter().map(|b| b.close).collect();
-    let mut overlays: Vec<serde_json::Value> = Vec::new();
-    for (key, label, serie) in [
-        ("ema20", "EMA 20", super::engine::indicators::ema(&closes, 20)),
-        ("ema50", "EMA 50", super::engine::indicators::ema(&closes, 50)),
-        ("sma200", "SMA 200", super::engine::indicators::sma(&closes, 200)),
-    ] {
-        if core.bars.len() < 50 { continue; }
-        let puntos: Vec<Option<f64>> = serie
-            .iter()
-            .step_by(step)
-            .take(sampled.len())
-            .map(|v| if v.is_finite() { Some(round2f(*v)) } else { None })
-            .collect();
-        if puntos.iter().any(|p| p.is_some()) {
-            overlays.push(serde_json::json!({ "key": key, "label": label, "points": puntos }));
-        }
-    }
-    let n = sampled.len();
-    let trades: Vec<serde_json::Value> = out.trades.iter().filter_map(|t| {
-        // índice de la vela muestreada más cercana al cierre del trade
-        let target = t.close_time;
-        let idx = sampled.iter().position(|b| b.time >= target).unwrap_or(n.saturating_sub(1));
-        Some(serde_json::json!({ "idx": idx,
-            "dir": if t.direction == Direction::Short { "sell" } else { "buy" },
-            "entry": round2f(t.open_price), "exit": round2f(t.close_price) }))
-    }).collect();
-    // corte out-of-sample: la misma fraccion que usa la comprobacion walk-forward
-    let oos_from = crate::engine::verdicts::oos_fraction();
-    Ok(serde_json::json!({
-        "candles": candles, "trades": trades, "overlays": overlays,
-        "oosFrom": oos_from,
-        "oosLabel": format!("Fuera de entrenamiento (último {:.0} %: validación + holdout)", oos_from * 100.0),
-    }))
+    let rule = core.effective_rule(&cfg);
+    let out = crate::engine::backtest::run_rule(&core.bars, &rule, &cfg).unwrap_or_default();
+    // velas reales agregadas, indicadores de la regla, patrones y
+    // explicación por operación (engine::chart)
+    Ok(crate::engine::chart::build_chart(
+        &core.bars, &rule, &out.trades,
+        crate::engine::verdicts::oos_fraction(),
+    ))
 }
 
 fn round2f(v: f64) -> f64 { (v * 10000.0).round() / 10000.0 }

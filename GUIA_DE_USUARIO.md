@@ -247,7 +247,16 @@ compares unas cifras con otras sin mirar esas etiquetas.
   bajo el filtro estricto. La puntuación ordena candidatas, no es una
   probabilidad ni una garantía de resultados futuros.
 
-La ficha de una estrategia también muestra una curva de capital (**equity**).
+La ficha de una estrategia muestra **Operaciones sobre el gráfico**: las
+velas del periodo probado con flechas de compra y venta, los patrones
+marcados con su nombre y los indicadores de precio de la propia regla
+dibujados encima. Pulsa una flecha para ver la explicación de esa orden:
+cada condición con el valor del indicador en la vela de señal, cuál dio la
+señal, el stop, el objetivo y el resultado. Con **Anterior/Siguiente**
+recorres las operaciones, **Acercar** amplía la zona de la orden y **Ver
+todo** vuelve al periodo completo. La zona sombreada es validación +
+holdout, que no se usó para elegir parámetros. Debajo sigue la curva de
+capital (**equity**).
 La zona **fuera de muestra** (OOS) representa datos que el motor reserva para
 comprobar la regla fuera del tramo principal. Si una estrategia aparece como
 **«marcada para revisión»** o **dirty**, no la exportes sin volver a comprobarla.

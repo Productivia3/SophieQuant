@@ -9,7 +9,7 @@ import type {
   TickBacktestResult,
 } from './types'
 import {
-  reglaSeed, resumenDesdeRegla, resumenRegla, validarRegla,
+  etiquetaCondicion, reglaSeed, resumenDesdeRegla, resumenRegla, validarRegla,
   type RuleRec,
 } from './rule'
 
@@ -428,44 +428,95 @@ export const api = {
     }
   },
 
-  // candles + trades (fake, determinista por estrategia)
+  // candles + trades (fake, determinista por estrategia). Misma forma que
+  // el motor real: indicadores de la regla, patrones y explicación.
   async getStrategyChart(strategyId: number): Promise<ChartSeries> {
     const fetched = await real<ChartSeries>('get_strategy_chart', { strategyId })
     if (fetched) return fetched
     await delay(200)
     const r = mulberry32(1000 + strategyId)
+    const estrategia = db.strategies.find(s => s.id === strategyId)
+    const dir = estrategia?.direction ?? 'long'
+    const rule = estrategia?.rule?.rule ?? reglaSeed(strategyId, dir)
+    const t0 = Math.floor((now - 180 * DAY) / 1000)
     const candles: ChartSeries['candles'] = []
     let price = 1.0850
     for (let i = 0; i < 180; i++) {
       const o = price
-      const drift = (r() - 0.48) * 0.0012
+      const drift = (r() - 0.47) * 0.0012
       const c = o + drift
       const hi = Math.max(o, c) + r() * 0.0008
       const lo = Math.min(o, c) - r() * 0.0008
-      candles.push({ o, h: hi, l: lo, c })
+      candles.push({ t: t0 + i * 86_400, tEnd: t0 + i * 86_400, o, h: hi, l: lo, c })
       price = c
     }
-    const trades: ChartSeries['trades'] = []
-    const dirEstrategia = db.strategies.find(s => s.id === strategyId)?.direction === 'short' ? 'sell' : 'buy'
-    for (let i = 20; i < 170; i += 14 + Math.floor(r() * 12)) {
-      trades.push({ idx: i, dir: dirEstrategia, entry: candles[i].c, exit: candles[Math.min(i + 8, 179)].c })
-    }
-    // mismo corte que el motor real (50 % entrenamiento)
-    // overlays de ejemplo: medias sobre los cierres
     const closes = candles.map(c => c.c)
-    const media = (period: number) => closes.map((_, i) => {
+    const sma = (period: number) => closes.map((_, i) => {
       if (i < period - 1) return null
       const trozo = closes.slice(i - period + 1, i + 1)
-      return Math.round((trozo.reduce((a, b) => a + b, 0) / period) * 10000) / 10000
+      return trozo.reduce((a, b) => a + b, 0) / period
     })
+    const ema = (period: number) => {
+      const k = 2 / (period + 1)
+      let avg: number | null = null
+      return closes.map((c, i) => {
+        if (i < period - 1) return null
+        if (avg == null) avg = closes.slice(0, period).reduce((a, b) => a + b, 0) / period
+        else avg = c * k + avg * (1 - k)
+        return avg
+      })
+    }
+    const overlays: NonNullable<ChartSeries['overlays']> = []
+    for (const cond of rule.conditions) {
+      if (cond.kind === 'ma_cross') {
+        overlays.push({ key: `ema${cond.fast}`, label: `EMA ${cond.fast}`, points: ema(Number(cond.fast)) })
+        overlays.push({ key: `sma${cond.slow}`, label: `SMA ${cond.slow}`, points: sma(Number(cond.slow)) })
+      } else if (cond.kind === 'price_vs_ema') {
+        overlays.push({ key: `ema${cond.period}`, label: `EMA ${cond.period}`, points: ema(Number(cond.period)) })
+      } else if (cond.kind === 'price_vs_sma') {
+        overlays.push({ key: `sma${cond.period}`, label: `SMA ${cond.period}`, points: sma(Number(cond.period)) })
+      }
+    }
+    const dirTrade = dir === 'short' ? 'sell' as const : 'buy' as const
+    const trades: ChartSeries['trades'] = []
+    let n = 0
+    for (let i = 60; i < 168; i += 14 + Math.floor(r() * 12)) {
+      const exitIdx = Math.min(i + 8, 179)
+      const entry = candles[i].c
+      const exit = candles[exitIdx].c
+      const signo = dirTrade === 'buy' ? 1 : -1
+      const patrones = rule.conditions
+        .filter(c => c.kind === 'pattern')
+        .map(c => ({ name: etiquetaCondicion(c), idx: i - 1 }))
+      trades.push({
+        id: n++, idx: i, entryIdx: i, exitIdx, signalIdx: i - 1,
+        dir: dirTrade, entry, exit,
+        openTime: candles[i].t, closeTime: candles[exitIdx].t,
+        signalTime: candles[i - 1].t,
+        profit: Math.round(signo * (exit - entry) * 10_000 * 100) / 100,
+        stopLoss: entry - signo * 0.004, takeProfit: entry + signo * 0.006,
+        exitReason: 'objetivo alcanzado', atr: 0.002,
+        exitManagement: rule.exit,
+        patterns: patrones,
+        explanation: rule.conditions.map((cond, ci) => ({
+          label: etiquetaCondicion(cond),
+          detail: cond.kind === 'pattern'
+            ? `${etiquetaCondicion(cond)} en la vela de señal`
+            : cond.kind === 'price_vs_ema' || cond.kind === 'price_vs_sma'
+              ? `precio ${candles[i - 1].c.toFixed(5).replace('.', ',')} frente a su media (ejemplo del navegador)`
+              : `valor en la vela de señal dentro de lo que pide la condición (ejemplo del navegador)`,
+          active: true,
+          trigger: ci === rule.conditions.length - 1,
+        })),
+        explanationNote: null,
+      })
+    }
     return {
-      candles, trades,
-      overlays: [
-        { key: 'ema20', label: 'EMA 20', points: media(20) },
-        { key: 'ema50', label: 'EMA 50', points: media(50) },
-      ],
+      candles, trades, overlays,
       oosFrom: 0.5,
-      oosLabel: 'Fuera de entrenamiento (último 50 %: validación + holdout)',
+      oosLabel: 'Validación + holdout (último 50 %: no se usó para elegir parámetros)',
+      nBars: candles.length, bucketBars: 1,
+      dateFrom: candles[0].t, dateTo: candles[candles.length - 1].t,
     }
   },
 
@@ -1462,14 +1513,42 @@ export interface WfMatrixResult {
   stopped?: boolean
 }
 
+export interface ChartTrade {
+  id?: number
+  /** Cubo de entrada (compatibilidad con el gráfico anterior). */
+  idx: number
+  entryIdx?: number
+  exitIdx?: number
+  signalIdx?: number | null
+  dir: 'buy' | 'sell'
+  entry: number
+  exit: number
+  openTime?: number
+  closeTime?: number
+  signalTime?: number | null
+  profit?: number
+  stopLoss?: number | null
+  takeProfit?: number | null
+  exitReason?: string
+  atr?: number | null
+  exitManagement?: { slAtrMult: number; tpAtrMult: number; trailingAtrMult: number }
+  patterns?: Array<{ name: string; idx: number }>
+  explanation?: Array<{ label: string; detail: string; active: boolean; trigger: boolean }>
+  explanationNote?: string | null
+}
+
 export interface ChartSeries {
-  candles: Array<{ o: number; h: number; l: number; c: number }>
-  trades: Array<{ idx: number; dir: 'buy' | 'sell'; entry: number; exit: number }>
-  /** Medias dibujadas sobre el precio (EMA 20/50, SMA 200), alineadas con las velas. */
+  candles: Array<{ t?: number; tEnd?: number; o: number; h: number; l: number; c: number }>
+  trades: ChartTrade[]
+  /** Indicadores de precio de la propia regla, alineados con las velas. */
   overlays?: Array<{ key: string; label: string; points: Array<number | null> }>
-  /** Fraccion del dataset que es out-of-sample (mismo corte que la prueba walk-forward). */
+  /** Fraccion del dataset que es out-of-sample (validación + holdout). */
   oosFrom?: number
   oosLabel?: string
+  nBars?: number
+  bucketBars?: number
+  dateFrom?: number | null
+  dateTo?: number | null
 }
 
 // ── Fase 3 ──

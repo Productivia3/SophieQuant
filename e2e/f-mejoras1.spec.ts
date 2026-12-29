@@ -18,11 +18,11 @@ test.afterEach(async ({ page }) => {
 test.describe('Bloque de mejoras 1', () => {
   test('M1-H1 el chart dibuja las medias y se pueden activar y desactivar', async ({ page }) => {
     await page.goto('/#/strategy/3/chart')
-    await expect(page.locator('svg[role="img"]').first()).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('svg[role="group"]').first()).toBeVisible({ timeout: 10_000 })
     // las medias aparecen con su interruptor
     const ema20 = page.getByLabel(/mostrar ema 20/i)
     await expect(ema20).toBeVisible()
-    await expect(page.getByLabel(/mostrar ema 50/i)).toBeVisible()
+    await expect(page.getByLabel(/mostrar sma 50/i)).toBeVisible()
     // y se pueden apagar
     await ema20.uncheck()
     await expect(ema20).not.toBeChecked()

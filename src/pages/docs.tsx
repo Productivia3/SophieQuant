@@ -15,7 +15,7 @@ const flujo = [
   },
   {
     titulo: '3. Veredicto',
-    texto: 'En el Banco y en la ficha, el veredicto de robustez dice si la estrategia aguanta fuera de los datos con los que se buscó. Sin evidencia nunca hay aprobado: una estrategia sin operaciones o sin tramo de validación no pasa, aunque el beneficio parezca bonito.',
+    texto: 'En la ficha, «Operaciones sobre el gráfico» dibuja las velas con flechas de compra y venta, patrones e indicadores de la regla; al pulsar una flecha ves por qué se ejecutó esa orden, con los valores de cada condición. El veredicto de robustez dice si la estrategia aguanta fuera de los datos con los que se buscó. Sin evidencia nunca hay aprobado: una estrategia sin operaciones o sin tramo de validación no pasa, aunque el beneficio parezca bonito.',
   },
   {
     titulo: '4. Exportar',
