@@ -1,11 +1,13 @@
 //! Registro demo automático desde MT5 (H8, 2026-12-30).
 //!
-//! El EA exportado escribe solo, sin registro manual, un CSV en
-//! `MQL5/Files/SophieQuant/demo_<magic>.csv` con cada apertura, cierre y
-//! rechazo. SophieQuant importa ese fichero, deduplica por
+//! Todos los EA exportados escriben solos, sin registro manual, en el
+//! mismo CSV común `MQL5/Files/SophieQuant/demo.csv`, cada línea con su
+//! magic, símbolo y timeframe. SophieQuant importa ese único fichero
+//! (descargado del VPS donde corre MT5), filtra por magic, deduplica por
 //! (magic, ticket de deal, evento) para poder reimportarlo cada semana
-//! sin duplicar, y resume por estrategia. No se guarda ningún dato de
-//! cuenta: el fichero solo trae operaciones del propio EA.
+//! sin duplicar, y resume por estrategia. Los antiguos
+//! `demo_<magic>.csv` tienen el mismo formato y se siguen importando.
+//! No se guarda ningún dato de cuenta.
 
 use rusqlite::{params, Connection};
 
@@ -57,14 +59,14 @@ pub struct DemoEvent {
 pub fn parse_demo_log(texto: &str) -> Result<(Vec<DemoEvent>, usize), String> {
     let mut eventos = Vec::new();
     let mut descartadas = 0usize;
-    let mut cabecera_vista = false;
     for linea in texto.lines() {
         let linea = linea.trim().trim_start_matches('\u{feff}');
         if linea.is_empty() {
             continue;
         }
-        if !cabecera_vista && linea.to_lowercase().starts_with("version") {
-            cabecera_vista = true;
+        // Cabecera: puede repetirse si dos EA arrancan a la vez sobre el
+        // fichero común vacío; se salta siempre, no cuenta como descartada.
+        if linea.to_lowercase().starts_with("version;evento") {
             continue;
         }
         let c: Vec<&str> = linea.split(';').collect();
@@ -100,14 +102,14 @@ pub fn parse_demo_log(texto: &str) -> Result<(Vec<DemoEvent>, usize), String> {
     if eventos.is_empty() && descartadas == 0 {
         return Err(
             "el fichero está vacío: el EA escribe el registro al arrancar y con cada operación. \
-             Comprueba que elegiste el demo_<magic>.csv de MQL5/Files/SophieQuant."
+             Comprueba que elegiste el demo.csv común de MQL5/Files/SophieQuant (o un demo_<magic>.csv antiguo)."
                 .into(),
         );
     }
     if eventos.is_empty() {
         return Err(format!(
             "no se reconoció ninguna línea del registro ({descartadas} descartadas). \
-             Debe ser el demo_<magic>.csv que escribe el EA de SophieQuant en MQL5/Files/SophieQuant."
+             Debe ser el demo.csv común que escriben los EA de SophieQuant en MQL5/Files/SophieQuant (o un demo_<magic>.csv antiguo)."
         ));
     }
     Ok((eventos, descartadas))
@@ -326,8 +328,38 @@ mod tests {
     }
 
     #[test]
+    fn fichero_comun_filtra_por_magic_y_no_duplica() {
+        // Un solo demo.csv con dos estrategias entrelazadas y cabecera
+        // repetida, como si dos EA arrancaran a la vez en el VPS.
+        let comun = "version;evento;epoch;magic;simbolo;timeframe;deal;posicion;direccion;lotes;precio;beneficio;swap;comision;motivo;comentario\n\
+            1;inicio;1767225600;910000114;GBPUSD;H4;0;0;;0;0;0;0;0;arranque;huella a\n\
+            version;evento;epoch;magic;simbolo;timeframe;deal;posicion;direccion;lotes;precio;beneficio;swap;comision;motivo;comentario\n\
+            1;inicio;1767225601;910000120;GBPUSD;H4;0;0;;0;0;0;0;0;arranque;huella b\n\
+            1;apertura;1767312000;910000114;GBPUSD;H4;1001;501;venta;0.10;1.27000;0;0;0;experto;\n\
+            1;apertura;1767315600;910000120;GBPUSD;H4;2001;601;venta;0.10;1.27100;0;0;0;experto;\n\
+            1;cierre;1767398400;910000114;GBPUSD;H4;1002;501;compra;0.10;1.26000;100.00;0;0;objetivo;\n\
+            1;cierre;1767402000;910000120;GBPUSD;H4;2002;601;compra;0.10;1.28100;-100.00;0;0;stop;\n";
+        let (eventos, descartadas) = parse_demo_log(comun).unwrap();
+        assert_eq!(eventos.len(), 6);
+        assert_eq!(descartadas, 0, "la cabecera repetida no es una linea rota");
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        assert_eq!(import_demo_events(&conn, &eventos).unwrap(), (6, 0));
+        assert_eq!(import_demo_events(&conn, &eventos).unwrap(), (0, 6));
+
+        let resumen = demo_summary(&conn).unwrap();
+        assert_eq!(resumen.len(), 2, "una fila por magic");
+        assert_eq!(resumen[0]["magic"], 910000114);
+        assert_eq!(resumen[0]["cerradas"], 1);
+        assert_eq!(resumen[0]["beneficioNeto"], 100.0);
+        assert_eq!(resumen[1]["magic"], 910000120);
+        assert_eq!(resumen[1]["beneficioNeto"], -100.0);
+    }
+
+    #[test]
     fn fichero_ajeno_da_error_legible() {
         assert!(parse_demo_log("").unwrap_err().contains("vacío"));
-        assert!(parse_demo_log("hola;mundo\n").unwrap_err().contains("demo_"));
+        assert!(parse_demo_log("hola;mundo\n").unwrap_err().contains("demo.csv"));
     }
 }

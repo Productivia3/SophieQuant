@@ -46,7 +46,7 @@ test.describe('Método de búsqueda, borrado múltiple y seguimiento demo', () =
     await page.goto('/#/demo')
     await expect(page.getByRole('heading', { name: 'Seguimiento demo' })).toBeVisible()
     await expect(page.getByText(/Sin registro manual/i)).toBeVisible()
-    await expect(page.getByText(/MQL5\/Files\/SophieQuant\/demo_/i)).toBeVisible()
+    await expect(page.getByText(/MQL5\/Files\/SophieQuant\/demo\.csv/i)).toBeVisible()
 
     const csv = [
       'version;evento;epoch;magic;simbolo;timeframe;deal;posicion;direccion;lotes;precio;beneficio;swap;comision;motivo;comentario',
@@ -56,26 +56,29 @@ test.describe('Método de búsqueda, borrado múltiple y seguimiento demo', () =
       '1;apertura;1767484800;910000001;GBPUSD;H4;1003;502;venta;0.10;1.26500;0;0;0;experto;',
       '1;cierre;1767571200;910000001;GBPUSD;H4;1004;502;compra;0.10;1.27500;-100.00;0;0;stop;',
       '1;rechazo;1767657600;910000001;GBPUSD;H4;0;0;venta;0.10;0;0;0;0;10018;mercado cerrado',
+      '1;inicio;1767225601;910000002;GBPUSD;H4;0;0;;0;0;0;0;0;arranque;huella xyz',
+      '1;apertura;1767315600;910000002;GBPUSD;H4;2001;601;venta;0.10;1.27100;0;0;0;experto;',
+      '1;cierre;1767402000;910000002;GBPUSD;H4;2002;601;compra;0.10;1.28100;-100.00;0;0;stop;',
     ].join('\n')
 
     await page.locator('input[type="file"]').setInputFiles({
-      name: 'demo_910000001.csv',
+      name: 'demo.csv',
       mimeType: 'text/csv',
       buffer: Buffer.from(csv),
     })
-    await expect(page.getByText(/6 eventos nuevos/i)).toBeVisible()
-    await expect(page.getByText('Operaciones cerradas')).toBeVisible()
+    await expect(page.getByText(/9 eventos nuevos/i)).toBeVisible()
+    await expect(page.getByText('Operaciones cerradas')).toHaveCount(2)
     await expect(page.getByText(/1 de 2/)).toBeVisible()
     await expect(page.getByText(/1 rechazo del broker registrado/i)).toBeVisible()
-    await expect(page.getByText(/En el backtest hizo/i)).toBeVisible()
+    await expect(page.getByText(/En el backtest hizo/i)).toHaveCount(2)
 
     // Reimportar el mismo fichero no duplica.
     await page.locator('input[type="file"]').setInputFiles({
-      name: 'demo_910000001.csv',
+      name: 'demo.csv',
       mimeType: 'text/csv',
       buffer: Buffer.from(csv),
     })
-    await expect(page.getByText(/0 eventos nuevos, 6 ya conocidos/i)).toBeVisible()
+    await expect(page.getByText(/0 eventos nuevos, 9 ya conocidos/i)).toBeVisible()
 
     const axe = await new AxeBuilder({ page }).analyze()
     expect(axe.violations).toEqual([])

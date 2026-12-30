@@ -412,7 +412,7 @@ export const api = {
   },
 
   // ── Seguimiento demo automático desde MT5 (H8) ─────────────────────
-  // El EA escribe solo MQL5/Files/SophieQuant/demo_<magic>.csv; aquí se
+  // El EA escribe solo MQL5/Files/SophieQuant/demo.csv; aquí se
   // importa ese fichero. Nada de registro manual ni datos de cuenta.
   async pickDemoLogFile(): Promise<string | null> {
     if (!isTauri()) return null
@@ -1844,7 +1844,7 @@ export function parseDemoLogText(texto: string): { eventos: DemoEventRec[]; desc
     })
   }
   if (!eventos.length) {
-    throw new Error('No se reconoció ninguna línea del registro. Debe ser el demo_<magic>.csv que escribe el EA de SophieQuant en MQL5/Files/SophieQuant.')
+    throw new Error('No se reconoció ninguna línea del registro. Debe ser el demo.csv que escribe el EA de SophieQuant en MQL5/Files/SophieQuant.')
   }
   return { eventos, descartadas }
 }

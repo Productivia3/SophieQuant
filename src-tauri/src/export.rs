@@ -167,10 +167,7 @@ pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportC
         "Mira el informe del tester de MT5 (informe de operaciones) y compara el equity linea a linea con el del backtest.".to_string(),
         "Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.".to_string(),
         "Recuerda: el backtest es de posicion fija y una posicion cada vez. Si activas el lotaje por riesgo en el EA, los numeros dejan de ser comparables.".to_string(),
-        format!(
-            "Registro demo automatico: el EA escribe cada apertura, cierre y rechazo en MQL5/Files/SophieQuant/demo_{}.csv. En SophieQuant, «Seguimiento demo» importa ese fichero y resume por estrategia; reimportarlo cada semana solo anade lo nuevo. Sin registro manual y sin datos de cuenta.",
-            magic_number(ctx, name, rule)
-        ),
+        "Registro demo automatico: todos los EA escriben en el mismo MQL5/Files/SophieQuant/demo.csv, cada linea con su magic. Descargalo de donde corra MT5, importalo en «Seguimiento demo» y SophieQuant filtra por estrategia; reimportarlo cada semana solo anade lo nuevo. Sin registro manual y sin datos de cuenta.".to_string(),
         "Este EA no garantiza rentabilidad: es la traduccion de la regla probada, nada mas.".to_string(),
     ];
     serde_json::json!({
@@ -323,7 +320,7 @@ fn mql5(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportContext) -> String
 //| Senales con la vela cerrada; ejecucion al abrir la siguiente.
 //| Stop/objetivo/trailing en ATR; no cuentan como condiciones.
 //| Registro demo automatico: escribe cada apertura, cierre y rechazo en
-//| MQL5/Files/SophieQuant/demo_<magic>.csv para importarlo en SophieQuant.
+//| MQL5/Files/SophieQuant/demo.csv para importarlo en SophieQuant.
 //| Este EA no garantiza rentabilidad.
 //+------------------------------------------------------------------+
 #property version   "1.00"
@@ -350,10 +347,15 @@ bool cierrePendiente = false;
 double distanciaTrailing = 0.0; // fijada al abrir, como en el motor de SophieQuant
 
 
-// Registro demo automatico (sin registro manual): cada apertura, cierre y
-// rechazo se anota en MQL5/Files/SophieQuant/demo_<magic>.csv. SophieQuant
-// importa ese fichero en «Seguimiento demo» y resume por estrategia.
-// Solo lleva operaciones de este EA: ningun dato de cuenta.
+// Registro demo automatico (sin registro manual): todos los EA anaden
+// sus aperturas, cierres y rechazos al mismo fichero comun
+// MQL5/Files/SophieQuant/demo.csv, cada linea con su magic, simbolo y
+// timeframe. SophieQuant lo importa en «Seguimiento demo» filtrando por
+// magic. Ningun dato de cuenta. Concurrencia: apertura compartida,
+// linea completa y cierre inmediato, con reintentos breves si otro EA
+// lo tiene ocupado; MQL5 no ofrece bloqueo entre EA, asi que en el
+// peor caso una linea podria perderse y quedaria avisada en el registro
+// de MT5, nunca se corrompe el resto del fichero.
 string LimpiarCampo(string s)
 {{
    StringReplace(s, ";", ",");
@@ -367,8 +369,15 @@ void RegistrarDemo(string evento, ulong dealTicket, ulong posicion,
                    double beneficio, double swap, double comision,
                    string motivo, string comentario)
 {{
-   string ruta = "SophieQuant\\demo_" + IntegerToString(InpMagic) + ".csv";
-   int h = FileOpen(ruta, FILE_READ | FILE_WRITE | FILE_CSV | FILE_ANSI, ';');
+   string ruta = "SophieQuant\\demo.csv";
+   int h = INVALID_HANDLE;
+   for (int intento = 0; intento < 20 && h == INVALID_HANDLE; intento++)
+   {{
+      ResetLastError();
+      h = FileOpen(ruta, FILE_READ | FILE_WRITE | FILE_CSV | FILE_ANSI
+                   | FILE_SHARE_READ | FILE_SHARE_WRITE, ';');
+      if (h == INVALID_HANDLE) Sleep(50);
+   }}
    if (h == INVALID_HANDLE)
    {{
       PrintFormat("SophieQuant: no se pudo escribir el registro demo %s (error %d).",
@@ -1109,10 +1118,14 @@ mod tests {
     }
 
     #[test]
-    fn export_registra_demo_automatico_en_fichero_por_magic() {
+    fn export_registra_demo_automatico_en_fichero_comun() {
         let code = strategy_code(Platform::Mql5, "S001", Template::MaCross, [12.0, 48.0, 0.0], Direction::Short);
         assert!(code.contains("OnTradeTransaction"), "registra deals al ejecutarse");
-        assert!(code.contains(r"SophieQuant\\demo_"), "fichero en MQL5/Files/SophieQuant: {code}");
+        assert!(code.contains(r"SophieQuant\\demo.csv"), "fichero comun en MQL5/Files/SophieQuant: {code}");
+        assert!(!code.contains("demo_"), "ya no hay fichero por magic");
+        assert!(code.contains("FILE_SHARE_READ | FILE_SHARE_WRITE"), "apertura compartida entre EA");
+        assert!(code.contains("Sleep(50)"), "reintentos breves si esta ocupado");
+        assert!(code.contains("InpMagic, _Symbol"), "cada linea lleva magic y simbolo");
         assert!(code.contains("RegistrarDemo(\"rechazo\""), "los rechazos tambien se registran");
         assert!(code.contains("DEAL_PROFIT") && code.contains("DEAL_SWAP")
             && code.contains("DEAL_COMMISSION"), "beneficio real de MT5");

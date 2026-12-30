@@ -23,7 +23,7 @@ const flujo = [
   },
   {
     titulo: '5. Demo',
-    texto: 'La última prueba es la cuenta Demo: 8 semanas siguiendo varias estrategias distintas para ver si diseñar y seguirlas resulta sencillo en el uso real. Las 50 operaciones por estrategia son evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Nada de esto promete rentabilidad. El registro es automático: cada EA escribe sus aperturas, cierres y rechazos en MQL5/Files/SophieQuant/demo_<magic>.csv, y en «Seguimiento demo» importas ese fichero para ver operaciones, beneficio y avisos por estrategia, sin apuntar nada a mano y sin datos de cuenta. Reimportar el mismo fichero cada semana solo añade lo nuevo.',
+    texto: 'La última prueba es la cuenta Demo: 8 semanas siguiendo varias estrategias distintas para ver si diseñar y seguirlas resulta sencillo en el uso real. Las 50 operaciones por estrategia son evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Nada de esto promete rentabilidad. El registro es automático: todos los EA escriben en un único MQL5/Files/SophieQuant/demo.csv con su magic en cada línea; si MT5 corre en un VPS descargas ese fichero y en «Seguimiento demo» lo importas para ver operaciones, beneficio y avisos por estrategia, sin apuntar nada a mano y sin datos de cuenta. Reimportar el mismo fichero cada semana solo añade lo nuevo.',
   },
 ]
 

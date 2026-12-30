@@ -453,15 +453,17 @@ al generar el EA antes de comparar resultados o plantearte usarlo.
 
 ## 10. Seguimiento demo automático
 
-Cuando pongas un EA en una cuenta demo, no tienes que apuntar nada: el EA
-escribe solo cada apertura, cierre y rechazo en
-`MQL5/Files/SophieQuant/demo_<magic>.csv` de tu MT5 (Archivo → Abrir carpeta
-de datos → MQL5 → Files → SophieQuant). En **Seguimiento demo** pulsa
-**Importar registro de MT5**, elige ese fichero y verás por estrategia
+Cuando pongas EA en una cuenta demo, no tienes que apuntar nada: todos
+escriben sus aperturas, cierres y rechazos en un único fichero común,
+`MQL5/Files/SophieQuant/demo.csv`, cada línea con su magic. Si MT5 corre
+en un VPS, descarga ese único fichero a tu ordenador (Archivo → Abrir
+carpeta de datos → MQL5 → Files → SophieQuant en el MT5 del VPS). En
+**Seguimiento demo** pulsa **Importar registro de MT5**, elige ese fichero
+y verás por estrategia, filtrando por magic,
 operaciones cerradas, beneficio neto, ganadoras, drawdown de la curva ya
 cerrada, rechazos y avisos, junto a lo que hizo en el backtest para comparar
 sin prometer que la demo repita el pasado. Reimportar el mismo fichero cada
-semana solo añade lo nuevo. El fichero solo lleva operaciones del propio EA:
+semana solo añade lo nuevo. El fichero solo lleva operaciones de los EA de SophieQuant:
 ningún dato de cuenta ni credenciales. Si el EA ya estaba en demo antes de
 esta versión, vuelve a exportarlo, compílalo y sustitúyelo en el gráfico
 para que empiece a escribir su registro.

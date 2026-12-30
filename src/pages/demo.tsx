@@ -8,7 +8,7 @@ import { fmtMoney, fmtNum } from '../lib/utils'
 
 /**
  * Seguimiento demo automático (H8): el EA escribe solo su registro en
- * MQL5/Files/SophieQuant/demo_<magic>.csv y aquí se importa ese fichero.
+ * MQL5/Files/SophieQuant/demo.csv y aquí se importa ese fichero.
  * Nada de registro manual ni datos de cuenta.
  */
 export function S27Demo() {
@@ -79,12 +79,14 @@ export function S27Demo() {
         <section className="rounded-md border border-border bg-surface p-3 text-sm text-muted">
           <h2 className="mb-1 text-sm font-semibold text-text">Sin registro manual</h2>
           <p>
-            Cada EA exportado escribe solo sus aperturas, cierres y rechazos en
-            <span className="font-mono text-text"> MQL5/Files/SophieQuant/demo_&lt;magic&gt;.csv</span> de
-            tu MT5 (Archivo → Abrir carpeta de datos → MQL5 → Files → SophieQuant).
-            Pulsa «Importar registro de MT5», elige ese fichero y el resumen se
-            actualiza por estrategia. Puedes reimportar el mismo fichero cada
-            semana: solo se añade lo nuevo. No se guarda ningún dato de cuenta.
+            Todos los EA exportados escriben sus aperturas, cierres y rechazos en
+            un único fichero común,
+            <span className="font-mono text-text"> MQL5/Files/SophieQuant/demo.csv</span>,
+            cada línea con su magic. Si MT5 corre en un VPS, descarga ese único
+            fichero a este ordenador, pulsa «Importar registro de MT5» y el
+            resumen se separa por estrategia filtrando por magic. Puedes
+            reimportar el mismo fichero cada semana: solo se añade lo nuevo.
+            No se guarda ningún dato de cuenta.
           </p>
           <p className="mt-1">
             Si el EA ya estaba puesto en demo antes de esta versión, vuelve a
@@ -100,7 +102,7 @@ export function S27Demo() {
           <p className="text-sm text-muted">Cargando seguimiento…</p>
         ) : rows.length === 0 ? (
           <EmptyState title="Todavía no hay registro demo importado"
-            hint="Cuando un EA opere en demo, importa su demo_<magic>.csv y aquí verás operaciones, beneficio y avisos por estrategia." />
+            hint="Cuando los EA operen en demo, importa el demo.csv común y aquí verás operaciones, beneficio y avisos por estrategia." />
         ) : (
           <div className="space-y-3">
             {rows.map(r => (

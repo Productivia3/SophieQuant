@@ -1443,7 +1443,7 @@ pub fn delete_strategies_registered(
 }
 
 /// Importa el registro demo que el EA escribe solo en
-/// MQL5/Files/SophieQuant/demo_<magic>.csv. Reimportar el mismo fichero
+/// MQL5/Files/SophieQuant/demo.csv. Reimportar el mismo fichero
 /// cada semana solo añade lo nuevo; no se guarda ningún dato de cuenta.
 #[tauri::command]
 pub fn import_demo_log(

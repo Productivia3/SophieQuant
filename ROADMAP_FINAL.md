@@ -111,7 +111,7 @@ de decisiones; esta versión no la adopta en silencio.
   queda inconclusa y se sigue contando aparte, sin extrapolar.
   Registro automático (2026-12-30, petición de Jesús: nada manual): el EA
   exportado escribe aperturas, cierres y rechazos en
-  `MQL5/Files/SophieQuant/demo_<magic>.csv` y «Seguimiento demo» importa
+  `MQL5/Files/SophieQuant/demo.csv` común (un solo fichero para todos los EA, filtrado por magic; se descarga del VPS) y «Seguimiento demo» importa
   ese fichero, deduplicando al reimportar, sin datos de cuenta.
 
 ### Fuera del alcance de 1.0
