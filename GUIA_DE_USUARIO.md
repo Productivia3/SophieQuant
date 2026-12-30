@@ -220,9 +220,11 @@ La columna **Construida** muestra la fecha de cada estrategia y ordena por
 antigüedad (primer clic, más antiguas primero; segundo clic, al revés, como
 el resto de columnas). Las guardadas con robustez estricta muestran su
 veredicto real (las cuatro puertas de la generación más el holdout leído al
-guardarlas); si una pone «SIN EVIDENCIA», en su ficha el detalle dice por qué
-—se guardó sin robustez estricta, el método cambió o cambiaron regla, datos
-o configuración— y **Calcular veredictos** corre las cinco pruebas de nuevo.
+guardarlas) y lo conserva al entrar y salir de su ficha, sin tener que
+pulsar nada; si una pone «SIN EVIDENCIA», en su ficha el detalle dice por
+qué —se guardó sin robustez estricta, el método cambió o cambiaron regla,
+datos o configuración— y **Calcular veredictos** corre las cinco pruebas
+de nuevo.
 Selecciona una fila para abrir su ficha.
 
 Cada estrategia tiene un botón **Eliminar** en su fila, y también en su

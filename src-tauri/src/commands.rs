@@ -1093,6 +1093,23 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                 "pasaronFiltros": outcome.pasaron_filtros,
                 "diagnostico": outcome.diagnostico,
                 "fingerprint": fingerprint,
+                // Procedencia durable (2026-12-30): con robustez estricta
+                // la búsqueda solo leyó el entrenamiento y validación y
+                // holdout no se usaron para buscar. Sin esto constando,
+                // walk-forward y holdout perdían su evidencia al leer el
+                // veredicto guardado.
+                "procedencia": {
+                    "busquedaSoloEntrenamiento": config.por_robustez,
+                    "validacionYHoldoutNoUsadosParaBuscar": config.por_robustez,
+                    "datasetId": data_file_id,
+                    "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
+                    "fingerprint": fingerprint,
+                    "origen": if config.por_robustez {
+                        "generacion_estricta"
+                    } else {
+                        "generacion_sin_robustez_estricta"
+                    },
+                },
             });
             th.execute(
                 "insert into strategies (name, symbol_id, timeframe, template_id, origin, logic, params,
@@ -1852,6 +1869,7 @@ struct VerdictContext {
     cfg: EngineCfg,
     /// Por qué no hay veredicto vigente, en sencillo, cuando no lo hay.
     motivo_pendiente: String,
+    run_dataset_id: Option<i64>,
 }
 
 fn verdict_context(db: &Connection, id: i64) -> VerdictContext {
@@ -1870,13 +1888,38 @@ fn verdict_context(db: &Connection, id: i64) -> VerdictContext {
         .map(|core| crate::engine::verdicts::fingerprint(core, &cfg, run_dataset_id));
     let detail = robust_detail.as_deref()
         .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
+    // Procedencia de la búsqueda estricta. Tres formas de constar, de la
+    // más nueva a la más antigua:
+    // 1. bloque «procedencia» explícito con huella coincidente;
+    // 2. huella suelta en el detalle coincidente;
+    // 3. legado del 2026-12-30: «calificado» con método vigente y el
+    //    mismo dataset, generado antes de guardar huella/procedencia.
+    //    «calificado» solo puede ser true si la búsqueda estricta solo
+    //    leyó el entrenamiento, así que acredita la procedencia; al
+    //    reconstruir se sella la huella actual para detectar cambios
+    //    posteriores de regla, datos o configuración.
     let searched_on_is = detail.as_ref().map(|detail| {
-        detail["calificado"].as_bool() == Some(true)
+        let base = detail["calificado"].as_bool() == Some(true)
             && detail["methodVersion"].as_i64() == Some(crate::engine::verdicts::ROBUSTNESS_VERSION)
             && run_dataset_id.is_some()
             && detail["datasetId"].as_i64() == run_dataset_id
-            && fingerprint.is_some()
-            && detail["fingerprint"].as_str() == fingerprint.as_deref()
+            && fingerprint.is_some();
+        if !base {
+            return false;
+        }
+        let procedencia = &detail["procedencia"];
+        if procedencia.is_object() {
+            return procedencia["busquedaSoloEntrenamiento"].as_bool() == Some(true)
+                && procedencia["validacionYHoldoutNoUsadosParaBuscar"].as_bool() == Some(true)
+                && procedencia["methodVersion"].as_i64()
+                    == Some(crate::engine::verdicts::ROBUSTNESS_VERSION)
+                && procedencia["datasetId"].as_i64() == run_dataset_id
+                && procedencia["fingerprint"].as_str() == fingerprint.as_deref();
+        }
+        match detail["fingerprint"].as_str() {
+            Some(huella) => Some(huella) == fingerprint.as_deref(),
+            None => true, // legado calificado sin huella: ver arriba
+        }
     }).unwrap_or(false);
     let aviso = detail.as_ref().and_then(|detail| {
         let evaluados = detail["candidatosEvaluados"].as_u64()?;
@@ -1897,12 +1940,13 @@ fn verdict_context(db: &Connection, id: i64) -> VerdictContext {
                 d["methodVersion"].as_i64().map(|v| v.to_string()).unwrap_or_else(|| "anterior".into()),
                 crate::engine::verdicts::ROBUSTNESS_VERSION),
         Some(d) if d["calificado"].as_bool() == Some(true) && !searched_on_is =>
-            "cambiaron la regla, los datos o la configuración desde que se calificó con robustez estricta; pulsa «Calcular veredictos» para recalcularla".to_string(),
+            "cambiaron la regla, los datos o la configuración desde que se calificó con robustez estricta, o la última corrida es de otro dataset; pulsa «Calcular veredictos» para recalcularla".to_string(),
         _ =>
             "se guardó sin superar la robustez estricta; pulsa «Calcular veredictos» para correr las cinco pruebas".to_string(),
     };
     VerdictContext {
         fingerprint, aviso, searched_on_is, detail, core, cfg, motivo_pendiente,
+        run_dataset_id,
     }
 }
 
@@ -1930,6 +1974,38 @@ fn persist_verdict_rows(
     Ok(())
 }
 
+/// Sella la procedencia en el detalle guardado con la huella vigente.
+/// Para las generadas antes de guardar huella/procedencia (legado
+/// «calificado» del 2026-12-30) esto deja constancia durable y hace que
+/// un cambio posterior de regla, datos o configuración se detecte en
+/// vez de reutilizar la evidencia antigua.
+fn sellar_procedencia(
+    db: &Connection, id: i64, detail: &serde_json::Value,
+    fingerprint: Option<&str>, run_dataset_id: Option<i64>,
+) -> Result<(), String> {
+    let Some(fingerprint) = fingerprint else { return Ok(()) };
+    if detail["fingerprint"].as_str() == Some(fingerprint)
+        && detail["procedencia"]["fingerprint"].as_str() == Some(fingerprint)
+    {
+        return Ok(());
+    }
+    let mut detail = detail.clone();
+    detail["fingerprint"] = serde_json::json!(fingerprint);
+    detail["procedencia"] = serde_json::json!({
+        "busquedaSoloEntrenamiento": true,
+        "validacionYHoldoutNoUsadosParaBuscar": true,
+        "datasetId": run_dataset_id,
+        "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
+        "fingerprint": fingerprint,
+        "origen": "reconstruida_desde_calificado",
+    });
+    db.execute(
+        "update strategies set robust_detail = ?1 where id = ?2",
+        q![detail.to_string(), id],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Lee los veredictos ya calculados (cache) para las estrategias pedidas.
 /// Solo valen si la huella coincide con la regla, los datos y la
 /// configuración actuales; si no, «sin evidencia suficiente».
@@ -1954,6 +2030,10 @@ fn get_verdicts_registered(db: &Connection, strategy_ids: &[i64]) -> Result<serd
         let mut checks = serde_json::Map::new();
         let mut calculado_en: Option<i64> = None;
         let mut faltan = false;
+        // Filas pendientes solo porque un cálculo anterior no reconoció
+        // la procedencia (2026-12-30): no deben quedarse «SIN EVIDENCIA»
+        // para siempre ni obligar a pulsar «Calcular evidencias».
+        let mut pendiente_por_procedencia = false;
         for key in ["walkForward", "monteCarlo", "spp", "perfil", "holdout"] {
             let row: Option<(String, String, Option<f64>, i64)> = db
                 .query_row(
@@ -1968,6 +2048,12 @@ fn get_verdicts_registered(db: &Connection, strategy_ids: &[i64]) -> Result<serd
                 .map_err(|e| e.to_string())?;
             match row {
                 Some((estado, detalle, valor, ts)) => {
+                    if estado == "pending"
+                        && (detalle.contains("no consta que los parámetros se buscaran")
+                            || detalle.contains("el holdout solo vale si la búsqueda no lo leyó"))
+                    {
+                        pendiente_por_procedencia = true;
+                    }
                     calculado_en = Some(ts);
                     checks.insert(key.to_string(), serde_json::json!({
                         "estado": estado, "detalle": detalle, "valor": valor,
@@ -1984,12 +2070,14 @@ fn get_verdicts_registered(db: &Connection, strategy_ids: &[i64]) -> Result<serd
             }
         }
         let mut checks = serde_json::Value::Object(checks);
-        if faltan && ctx.searched_on_is {
+        if (faltan || pendiente_por_procedencia) && ctx.searched_on_is {
             if let (Some(detail), Some(core)) = (&ctx.detail, &ctx.core) {
                 let holdout = crate::engine::verdicts::holdout_check(core, &ctx.cfg);
                 checks = crate::engine::verdicts::from_qualified_detail(detail, holdout);
                 let now = now_ts();
                 persist_verdict_rows(db, id, &checks, ctx.fingerprint.as_deref(), now)?;
+                sellar_procedencia(
+                    db, id, detail, ctx.fingerprint.as_deref(), ctx.run_dataset_id)?;
                 calculado_en = Some(now);
             }
         }
@@ -2038,6 +2126,12 @@ pub fn compute_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         persist_verdict_rows(db, id, &checks, fingerprint.as_deref(), now)?;
+        if searched_on_is {
+            if let Some(detail) = &ctx.detail {
+                sellar_procedencia(
+                    db, id, detail, fingerprint.as_deref(), ctx.run_dataset_id)?;
+            }
+        }
         rows.push(serde_json::json!({
             "strategyId": id,
             "nombre": name.unwrap_or_else(|| format!("#{id}")),
@@ -3174,19 +3268,32 @@ mod tests {
              values (?1, ?2, '{}', 'bars', 'done')",
             q![sid, dataset],
         ).unwrap();
-        let core = ops::load_strategy(&conn, sid).unwrap().unwrap();
-        let fingerprint = crate::engine::verdicts::fingerprint(
-            &core, &cfg_for_symbol(&conn, sid), Some(dataset));
+        // Detalle tal como quedó en el Windows de Jesús el 2026-12-30:
+        // «calificado» con método vigente y dataset, pero sin huella ni
+        // procedencia explícita (se generó antes de guardarlas), y con
+        // filas pendientes de walk-forward/holdout ya persistidas por un
+        // «Calcular evidencias» que no reconoció la procedencia.
         let detail = serde_json::json!({
             "calificado": true, "datasetId": dataset,
             "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
-            "fingerprint": fingerprint, "wfe": 72.5, "mcSurvival": 98.0,
+            "wfe": 72.5, "mcSurvival": 98.0,
             "spp": 100.0, "perfil": 100.0,
         });
         conn.execute(
             "update strategies set robust_detail = ?1 where id = ?2",
             q![detail.to_string(), sid],
         ).unwrap();
+        let core = ops::load_strategy(&conn, sid).unwrap().unwrap();
+        let fingerprint = crate::engine::verdicts::fingerprint(
+            &core, &cfg_for_symbol(&conn, sid), Some(dataset));
+        for key in ["walkForward", "holdout"] {
+            conn.execute(
+                "insert into strategy_verdicts
+                   (strategy_id, check_key, estado, detalle, valor, calculado_en, method_version, fingerprint)
+                 values (?1, ?2, 'pending', 'sin evidencia suficiente: no consta que los parámetros se buscaran solo en el entrenamiento', null, 1, ?3, ?4)",
+                q![sid, key, crate::engine::verdicts::ROBUSTNESS_VERSION, fingerprint],
+            ).unwrap();
+        }
 
         let r = get_verdicts_registered(&conn, &[sid]).unwrap();
         let row = &r["rows"][0];
@@ -3194,10 +3301,25 @@ mod tests {
         assert_eq!(row["checks"]["monteCarlo"]["estado"], "pass");
         assert!(row["checks"]["walkForward"]["detalle"].as_str().unwrap()
             .contains("robustez estricta"));
-        let n: i64 = conn.query_row(
-            "select count(*) from strategy_verdicts where strategy_id = ?1",
+        // Segunda lectura (volver al Banco tras abrir la ficha): el
+        // veredicto se lee de lo guardado, sin volver a «SIN EVIDENCIA»
+        // ni necesitar «Calcular evidencias».
+        let r2 = get_verdicts_registered(&conn, &[sid]).unwrap();
+        assert_eq!(r2["rows"][0]["checks"]["walkForward"]["estado"], "pass", "{r2}");
+        assert!(!r2["rows"][0]["checks"]["holdout"]["detalle"].as_str().unwrap()
+            .contains("no consta"), "el holdout se calcula de verdad: {r2}");
+        // La procedencia queda sellada en el detalle con la huella actual.
+        let detail_guardado: String = conn.query_row(
+            "select robust_detail from strategies where id = ?1",
             q![sid], |r| r.get(0)).unwrap();
-        assert_eq!(n, 5, "las filas quedan guardadas para la próxima lectura");
+        let detail_guardado: serde_json::Value =
+            serde_json::from_str(&detail_guardado).unwrap();
+        assert_eq!(detail_guardado["fingerprint"], fingerprint);
+        assert_eq!(
+            detail_guardado["procedencia"]["busquedaSoloEntrenamiento"], true);
+        assert_eq!(
+            detail_guardado["procedencia"]["validacionYHoldoutNoUsadosParaBuscar"],
+            true);
 
         // Sin calificar: pendiente con el motivo en sencillo, nunca PASS.
         conn.execute(

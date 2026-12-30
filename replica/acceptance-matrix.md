@@ -71,7 +71,7 @@ cifra; la paridad con MT5 (R2.5–R2.7) sigue como estaba.
 | R5.5 | Hedging y netting en Tester y Demo | Tests de modelo/order management | MT5 Tester/Demo | Parcial H7: código generado distingue por magic y en netting no abre sobre posición ajena; prueba en Tester/Demo pendiente |
 | R5.6 | Checklist, hash y supuestos del EA exportado | Test de metadatos/checklist | Revisar export real | Parcial H7: identidad, magic, huella, versiones, supuestos y checklist MetaEditor/Tester en verificación y cabecera del EA; revisión de export real pendiente |
 | R6.1 | Checklist manual de escritorio completa | Suites automatizadas verdes | Todos los casos aplicables de `PRUEBAS_MANUALES.md` | Parcial |
-| R6.2 | 8 semanas y 50 operaciones Demo por estrategia, solo al final en H8 y sin Demo exploratoria temprana (D6) | Validación de evidencia/registro | Monitorización manual en MT5 Demo | Pendiente |
+| R6.2 | Demo de 8 semanas siguiendo varias estrategias distintas para comprobar sencillez, solo al final en H8 y sin Demo exploratoria temprana (D6 ajustada el 2026-12-30); 50 operaciones por estrategia como evidencia estadística aparte que no bloquea el cierre | Validación de evidencia/registro | Monitorización manual en MT5 Demo | Pendiente |
 | R6.3 | Cero errores críticos/discrepancias no explicadas en Demo | Test de logs/diff | Revisar Experts/Journal y trades | Pendiente |
 | R6.4 | Evidencia Demo anonimizada y reproducible | Test de manifiesto/hash | Informes sin credenciales | Pendiente |
 | R6.5 | Cambios de estrategia reinician validaciones | Test de versionado | Repetir flujo después de editar | Pendiente |

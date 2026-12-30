@@ -101,6 +101,71 @@ test.describe('Veredictos de robustez', () => {
     expect(trasRecalcular.calcular).toBe(1)
   })
 
+  test('V-H5 el veredicto guardado no se pierde al entrar en la ficha y volver al Banco', async ({ page }) => {
+    // Regresión 2026-12-30 en el Windows de Jesús: el Banco enseñaba
+    // veredictos al iniciar, pero tras abrir una ficha volvía a «SIN
+    // EVIDENCIA» hasta pulsar «Calcular evidencias». El veredicto guardado
+    // debe leerse igual en Banco y ficha, sin recalcular nunca.
+    await page.addInitScript(() => {
+      const llamadas = { listar: 0, calcular: 0 }
+      ;(window as unknown as { __llamadasVeredictos: typeof llamadas }).__llamadasVeredictos = llamadas
+      const estrategia = {
+        id: 7, name: 'Calificada', symbol: 'GBPUSD', timeframe: 'h4', direction: 'short',
+        robustScore: 85, netProfit: 1823, profitFactor: 1.37, winRate: 0.48,
+        maxDD: 6.8, nTrades: 173, sharpe: 1.73, createdAt: 1_700_000_000,
+        lastRun: { equity: [100, 130], oosFrac: 0.5, status: 'done' },
+      }
+      const guardado = {
+        strategyId: 7, nombre: 'Calificada', overall: 'pass', calculadoEn: 1_700_000_000,
+        checks: {
+          walkForward: { estado: 'pass', detalle: 'superó la puerta al generarse con robustez estricta', valor: 72 },
+          monteCarlo: { estado: 'pass', detalle: '6/6 pruebas superadas', valor: 6 },
+          spp: { estado: 'pass', detalle: 'la ventaja aguantó', valor: 100 },
+          perfil: { estado: 'pass', detalle: 'sin picos puntuales', valor: 100 },
+          holdout: { estado: 'pass', detalle: 'holdout final: 25 operaciones', valor: 1.4 },
+        },
+      }
+      Object.defineProperty(window, '__TAURI__', {
+        configurable: true,
+        value: {
+          core: {
+            invoke: async (command: string) => {
+              if (command === 'list_bank') return [estrategia]
+              if (command === 'get_strategy') return { ...estrategia, equity: [100, 130], oosFrac: 0.5 }
+              if (command === 'list_custom_analyses') return { rows: [] }
+              if (command === 'get_strategy_verdicts') { llamadas.listar += 1; return { rows: [guardado] } }
+              if (command === 'compute_strategy_verdicts') {
+                llamadas.calcular += 1
+                return { rows: [guardado] }
+              }
+              throw new Error(`Comando inesperado en prueba: ${command}`)
+            },
+          },
+        },
+      })
+    })
+    await page.goto('/#/bank')
+    await expect(page.getByText('Calificada')).toBeVisible()
+    await expect(page.getByText('APROBADA')).toBeVisible()
+    await expect(page.getByText('SIN EVIDENCIA')).toHaveCount(0)
+
+    // Entrar en la ficha: mismo veredicto guardado, sin recalcular.
+    await page.getByText('Calificada').click()
+    await expect(page.getByText(/superó la puerta al generarse con robustez estricta/i)).toBeVisible()
+
+    // Volver al Banco: sigue APROBADA sin pulsar «Calcular veredictos».
+    await page.goBack()
+    await expect(page.getByText('Calificada')).toBeVisible()
+    await expect(page.getByText('APROBADA')).toBeVisible()
+    await expect(page.getByText('SIN EVIDENCIA')).toHaveCount(0)
+    const llamadas = await page.evaluate(() =>
+      (window as unknown as { __llamadasVeredictos: { listar: number; calcular: number } }).__llamadasVeredictos)
+    expect(llamadas.listar).toBeGreaterThan(0)
+    expect(llamadas.calcular).toBe(0)
+    const a11y = await new AxeConstructor({ page }).analyze()
+    expect(a11y.violations).toEqual([])
+  })
+
   test('V-H3 el Laboratorio tiene la pestaña de veredictos', async ({ page }) => {
     await page.goto('/#/analyzer')
     await page.getByRole('tab', { name: /veredictos/i }).click()

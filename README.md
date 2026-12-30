@@ -69,13 +69,15 @@ futuras» en la propia app, tras «Avanzado», con una valoración de si
 encaja con una app sencilla.
 
 Ya están el motor compra/venta, el backtest sobre ticks, las reglas con
-máximo 3 condiciones y la robustez sin falsos PASS. Lo que **no** está
-todavía: el contraste de paridad contra un reporte real de Strategy Tester de
-MT5 (sin él no se afirma equivalencia), la validación en cuenta Demo (al
-final, mínimo 8 semanas y 50 operaciones por estrategia), el lotaje por
-riesgo dentro del motor (el EA exportado sí lo lleva) y la calibración de
-umbrales con datos reales. El detalle está en `ROADMAP_FINAL.md` y
-`replica/acceptance-matrix.md`.
+máximo 3 condiciones y la robustez sin falsos PASS. La paridad con MT5 se
+contrastó en el Windows de Jesús (2026-12-29 y 2026-12-30): mismas
+operaciones y diferencia dentro del margen aprobado D9, hasta 2 USD por
+operación. Lo que **no** está todavía: la validación en cuenta Demo (al
+final: 8 semanas para comprobar si diseñar y seguir varias estrategias
+distintas resulta sencillo, con las 50 operaciones por estrategia como
+evidencia estadística aparte que no bloquea ese cierre) y el lotaje por
+riesgo dentro del motor (el EA exportado sí lo lleva). El detalle está en
+`ROADMAP_FINAL.md` y `replica/acceptance-matrix.md`.
 
 Nada de esto garantiza rentabilidad: una estrategia que pasa las pruebas solo
 ha demostrado que no se cayó en las pruebas que le hicimos.

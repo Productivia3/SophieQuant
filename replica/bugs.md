@@ -348,6 +348,23 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
   detalle dice en sencillo por qué no hay veredicto. Sin falsos PASS:
   método antiguo o huella distinta no reconstruye nada. Regresiones Rust
   de reconstrucción y de motivo pendiente.
+- Seguimiento en su Windows (2026-12-30): al iniciar se veían veredictos,
+  pero al entrar en una ficha y salir volvían a «SIN EVIDENCIA» hasta
+  pulsar «Calcular evidencias», y algunas quedaban sin evidencia porque
+  walk-forward y holdout decían «no consta que los parámetros se buscaran
+  solo en el entrenamiento» pese a generarse con robustez estricta.
+  Causa: esas estrategias se generaron antes de guardar huella y
+  procedencia en el detalle, y la reconstrucción exigía la huella; las
+  filas pendientes ya persistidas tampoco se revisaban.
+- Status del seguimiento: **fix implemented; native retest pending** — la
+  generación guarda procedencia durable (búsqueda solo en entrenamiento,
+  validación y holdout no usados para buscar, dataset, método y huella);
+  el legado «calificado» con método vigente y mismo dataset acredita la
+  procedencia y al reconstruir se sella la huella actual; las filas
+  pendientes solo por procedencia se reconstruyen al leer, sin pulsar
+  «Calcular evidencias», y el veredicto queda guardado para la próxima
+  lectura del Banco. Regresión Rust con detalle legado sin huella, filas
+  pendientes previas y segunda lectura.
 
 ### Paridad MT5 2026-12-30: calentamiento y divergencias del EA
 
@@ -368,9 +385,16 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
   temporalidad, sin operar en ese tramo y con aviso si no hay; comparación
   velas/ticks con el mismo calentamiento; trailing fijado al abrir; fuera
   la guarda de 450; media ATR con control de valores vacíos; checklist y
-  documentación con Retrasos a 0 ms y cómo leer largas/cortas. D9 sigue
-  pendiente de repetir el contraste con la candidata «Volatilidad ATR
-  17/81 + MACD 10/26/8» venta GBPUSD H4.
+  documentación con Retrasos a 0 ms y cómo leer largas/cortas.
+- Cierre (2026-12-30, su Windows): contraste repetido con la candidata
+  «Volatilidad ATR 17 sobre su media de 81 + MACD 10/26/8 · Venta» GBPUSD
+  H4, año de ticks 2026-01-02 a 2026-12-24. SophieQuant con
+  calentamiento: 24 operaciones, +208 USD. Strategy Tester ticks reales,
+  Retrasos 0 ms: 24 operaciones, todas cortas, +241,33 USD. Diferencia
+  33 USD, aprox. 1,4 USD/operación, atribuible a costes supuestos.
+  Paridad demostrada con muchas operaciones; Jesús aprobó D9: mismas
+  operaciones y diferencia de beneficio de hasta 2 USD por operación
+  (con el contraste anterior de 2 operaciones y 1,80 USD de diferencia).
 
 ### Conclusión 2026-12-30: zoom del gráfico con desplazamiento
 
@@ -381,4 +405,6 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
   Cuarto/Octavo/Detalle con + Acercar y − Alejar, barra de desplazamiento
   y arrastre horizontal, Anterior/Siguiente centrando la orden, nombre del
   patrón más grande al acercar. E2E de zoom, desplazamiento por barra y
-  por arrastre, y axe.
+  por arrastre, y axe. Verificado por Jesús en su Windows el 2026-12-30:
+  «Perfecto, esta parte me gusta mucho». Eliminar estrategias también
+  verificado ese día (borró dos).

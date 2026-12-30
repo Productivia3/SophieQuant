@@ -23,7 +23,7 @@ const flujo = [
   },
   {
     titulo: '5. Demo',
-    texto: 'La última prueba es la cuenta Demo: mínimo 8 semanas y 50 operaciones cerradas por estrategia. Es donde se ve si la estrategia se comporta en directo y si diseñar con SophieQuant resulta sencillo en el uso real.',
+    texto: 'La última prueba es la cuenta Demo: 8 semanas siguiendo varias estrategias distintas para ver si diseñar y seguirlas resulta sencillo en el uso real. Las 50 operaciones por estrategia son evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Nada de esto promete rentabilidad.',
   },
 ]
 
@@ -153,7 +153,7 @@ export function S26Docs() {
             <li>Pulsa «Guardar .mq5» y guarda el archivo en la carpeta de expertos de tu MT5, sin copiar y pegar. El nombre ya lleva estrategia, símbolo, timeframe y compra o venta.</li>
             <li>Ábrelo en MetaEditor y compila: debe dar 0 errores. Anota cualquier aviso y pásalo antes de seguir.</li>
             <li>Colócalo en el símbolo y timeframe indicados, con los inputs por defecto. Si tu broker usa sufijo (por ejemplo <span className="font-mono">GBPUSD.r</span>), ajusta el símbolo esperado al nombre exacto. No lo coloques dos veces en el mismo símbolo: compartirían número mágico.</li>
-            <li>Strategy Tester con ticks reales, mismo periodo y balance inicial que el backtest, y Retrasos a 0 ms para comparar con «Probar sobre ticks»: con 500 ms MT5 ejecuta medio segundo tarde. Compara operaciones y beneficio: deben parecerse, no ser idénticos al céntimo.</li>
+            <li>Strategy Tester con ticks reales, mismo periodo y balance inicial que el backtest, y Retrasos a 0 ms para comparar con «Probar sobre ticks»: con 500 ms MT5 ejecuta medio segundo tarde. Margen de paridad aprobado: mismas operaciones y diferencia de beneficio de hasta 2 USD por operación, por los costes supuestos.</li>
             <li>Al leer el informe, «posiciones largas/cortas» puede contar tratos de compra y venta, incluidos los cierres de una estrategia que solo compra. Cuenta aperturas, no tratos, al compararlo con SophieQuant.</li>
             <li>«Probar sobre ticks» calienta los indicadores con las velas anteriores al periodo de ticks, sin operar en ese tramo, como MT5 usa su historial previo. El resultado dice cuántas velas usó; si no hay, avisa.</li>
             <li>Guarda el informe del Tester anonimizado, con broker, zona horaria del servidor y especificación del símbolo, para cerrar la paridad con MT5.</li>

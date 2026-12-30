@@ -28,9 +28,10 @@ Jesús el 2026-12-22. La versión 1.2 incorpora D4, D6 y D7, aprobadas el
 
 - **D4:** MT4 se retira ya de documentación, interfaz y código, sin esperar
   a H7. Exportar produce solo MQL5 (`.mq5`); R5.3 queda hecho.
-- **D6:** sin Demo exploratoria temprana. La Demo va al final (H8), con un
-  mínimo de 8 semanas y 50 operaciones cerradas por estrategia antes de
-  darla por validada.
+- **D6:** sin Demo exploratoria temprana. La Demo va al final (H8).
+  Ajuste aprobado por Jesús el 2026-12-30: 8 semanas para comprobar si diseñar y seguir varias estrategias distintas resulta sencillo; las 50 operaciones por estrategia quedan como evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Motivo: la
+  candidata seria hizo 24 operaciones en un año de ticks, así que 50 en
+  8 semanas es imposible a ese ritmo. Nada de esto promete rentabilidad.
 - **D7:** herramienta personal, no producto publicable en 1.0. Licencia,
   publicación, soporte e instalador firmado no son requisitos de la 1.0.
 
@@ -104,10 +105,10 @@ de decisiones; esta versión no la adopta en silencio.
   disponible, zona horaria del servidor y estrategia de referencia del
   reporte están por concretar en la entrega; el reporte se guardará
   anonimizado, sin credenciales ni datos de cuenta sensibles.
-- **Prueba demo (D6):** solo al final, en H8; no hay Demo exploratoria
-  temprana en hitos anteriores. Mínimo de 8 semanas y 50 operaciones
-  cerradas por estrategia antes de darla por validada. Si no se alcanza la
-  muestra, la validación queda inconclusa y se prolonga.
+- **Prueba demo (D6, ajustada el 2026-12-30):** solo al final, en H8; no
+  hay Demo exploratoria temprana en hitos anteriores. 8 semanas para comprobar si diseñar y seguir varias estrategias distintas resulta sencillo; las 50 operaciones por estrategia quedan como evidencia estadística aparte y no bloquean el cierre de esas 8 semanas.
+  Si una estrategia no llega a 50 operaciones, su evidencia estadística
+  queda inconclusa y se sigue contando aparte, sin extrapolar.
 
 ### Fuera del alcance de 1.0
 
@@ -227,6 +228,9 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   Pendiente de H4: paridad trade a trade contra el reporte de Strategy
   Tester (R2.5, bloqueada por la entrega R0.6), tolerancias D9,
   zona horaria D10 y la configuración MT5 completa de R2.4.
+  Avance 2026-12-30: paridad contrastada en el Windows de Jesús con
+  muchas operaciones y D9 aprobada (mismas operaciones, diferencia de
+  beneficio hasta 2 USD por operación; ver tabla de decisiones).
 - **H5:** R3.1 representación completa sobre el diseño de H3, con el máximo
   de 3 condiciones de entrada como regla del modelo; R3.3 MACD y CCI con
   fixtures (validar también SMA/EMA/RSI/ATR); R3.4 los 11 patrones con
@@ -322,8 +326,7 @@ nuevo con un bug S1/S2 sin retest del hito anterior.
   discreta. El guardado nativo en Windows queda por verificar en su
   máquina, como el resto de H7.
 - **H8:** R6.1 checklist manual completo; R6.2–R6.5 Demo de validación,
-  solo en este hito y sin Demo exploratoria previa (D6), con mínimo de
-  8 semanas y 50 operaciones cerradas por estrategia; R7.1 instalador
+  solo en este hito y sin Demo exploratoria previa (D6): 8 semanas para comprobar si diseñar y seguir varias estrategias distintas resulta sencillo; las 50 operaciones por estrategia quedan como evidencia estadística aparte y no bloquean el cierre de esas 8 semanas; R7.1 instalador
   Windows de uso personal; R7.3 backup/restore cerrado (ensayado en H2);
   R7.4 artefactos versionados con hashes para uso personal (D7: sin
   licencia de distribución, publicación, soporte ni firma como requisitos);
@@ -550,16 +553,18 @@ Demo: no hay Demo exploratoria temprana en fases o hitos anteriores.
 | ID | Tarea | Criterio medible de salida |
 |---|---|---|
 | R6.1 | Ejecutar el checklist manual de escritorio y registrar versión, configuración, evidencia y estado de cada caso. | Todos los casos aplicables pasan; los no aplicables tienen motivo; cero casos bloqueados se contabilizan como aprobados. |
-| R6.2 | Correr el EA de referencia en Demo MT5 durante al menos 8 semanas y 50 operaciones cerradas por estrategia. | Por estrategia, el periodo y las 50 operaciones mínimas están acreditados. Si faltan trades, la prueba es inconclusa y continúa; no se extrapola. |
+| R6.2 | Correr varias estrategias distintas en Demo MT5 durante 8 semanas, registrando si diseñar y seguirlas resulta sencillo y dónde se duda. | Las 8 semanas están acreditadas con el registro semanal de sencillez. Las 50 operaciones cerradas por estrategia se cuentan como evidencia estadística aparte: si faltan, esa evidencia queda inconclusa y continúa contando, pero no bloquea el cierre de las 8 semanas ni se extrapola. |
 | R6.3 | Comparar señales, órdenes, lote, SL/TP, cierres y errores entre EA y logs de MT5 Demo. | Cero errores críticos y cero discrepancias de regla/gestión no explicadas; cualquier desviación de fill se evalúa con las tolerancias aprobadas en R2.6. |
 | R6.4 | Guardar los informes completos del Tester y Demo sin credenciales ni datos de cuenta sensibles. | Evidencia reproducible asociada a la versión exacta del EA, hash de estrategia, broker/símbolo y configuración anonimizada. |
 | R6.5 | Revisar resultados desfavorables sin cambiar umbrales a posteriori para hacerlos pasar. | Todo cambio de regla crea una nueva versión de estrategia y reinicia sus validaciones afectadas. |
 
-**Gate de fase:** se puede marcar una estrategia como «validada en Demo» solo con
-8 semanas, 50 cierres, cero errores críticos y discrepancias dentro de tolerancia.
+**Gate de fase:** las 8 semanas cierran con cero errores críticos,
+discrepancias dentro de la tolerancia D9 y el registro de sencillez
+completo. Marcar una estrategia como «con evidencia en Demo» exige además
+sus 50 operaciones cerradas, contadas aparte sin bloquear ese cierre.
 Un resultado negativo es un resultado válido de QA, no un fallo del test.
 No hay Demo exploratoria temprana (D6): la observación en Demo empieza en
-esta fase, al final, y su reloj de 8 semanas/50 cierres no se adelanta.
+esta fase, al final, y su reloj de 8 semanas no se adelanta.
 
 ### Fase 7 — Instalador Windows y cierre 1.0
 
@@ -627,10 +632,10 @@ Fases 0–6
 | D3 | Plataformas de la 1.0 | **Aprobada el 2026-12-22:** solo Windows de momento; Linux diferido fuera del alcance actual | Alcance, H2 y H8 |
 | D4 | Momento de retirar MT4 de documentación, UI y código | **Aprobada el 2026-12-23:** fuera ya, también el código, sin esperar a H7. Ejecutada: R5.3 hecho, exportar solo MQL5/`.mq5` | — (cerrada) |
 | D5 | Catálogo de reglas y complejidad por estrategia | **Aprobada el 2026-12-22:** 11 patrones actuales e indicadores previstos; máximo 3 condiciones de entrada por estrategia, sin contar SL/TP/trailing | H3 (diseño de regla) y H5 |
-| D6 | Demo exploratoria temprana y confirmación del mínimo de 8 semanas/50 cierres | **Aprobada el 2026-12-23:** sin Demo exploratoria temprana; la Demo va al final (H8) con mínimo de 8 semanas y 50 operaciones cerradas por estrategia | H8 |
+| D6 | Demo exploratoria temprana y alcance de la Demo | **Aprobada el 2026-12-23 y ajustada el 2026-12-30:** sin Demo exploratoria temprana; la Demo va al final (H8) con 8 semanas para comprobar si diseñar y seguir varias estrategias distintas resulta sencillo; las 50 operaciones por estrategia quedan como evidencia estadística aparte y no bloquean el cierre de esas 8 semanas | H8 |
 | D7 | Herramienta personal o producto publicable | **Aprobada el 2026-12-23:** herramienta personal, no producto publicable en 1.0; fuera licencia/publicación/soporte/instalador firmado como requisitos, con aviso de no garantía por honestidad | H8/R7.4 |
 | D8 | Presupuesto de CPU/RAM/tiempo en Windows y tamaño máximo operativo de datasets tick | **Medido en la práctica el 2026-12-29** en el Windows de Jesús (equipo de 8 GB) en versión release: generar GBPUSD H1 sobre barras 2020–2026 tardó unos 10 s, CPU al 100 % (89 % la app), memoria estable y Banco sin tirones (el tirón era el modo desarrollo). No hay problema de recursos para el uso actual; presupuesto formal pendiente de confirmación de Jesús si se quiere fijar un número | Cierre de H2/R0.5 |
-| D9 | Tolerancias numéricas de paridad MT5 | **Pendiente** de fijar el margen máximo con un contraste de muchas operaciones. Primer contraste (2026-12-29, año de ticks GBPUSD): SophieQuant 2 operaciones −33,90 frente a Strategy Tester 2 operaciones −32,10. Segundo contraste (2026-12-30, «Volatilidad ATR 12/52 + Harami alcista» compra GBPUSD H4, año de ticks): SophieQuant 48 operaciones −313 frente a Tester 65 tratos −529,80 con retrasos de 500 ms; no cuadró. Causas corregidas ese día: «Probar sobre ticks» no calentaba indicadores con velas previas (MT5 sí usa su historial y operaba en enero), el trailing del EA usaba el ATR vigente en vez del de entrada, guarda arbitraria de 450 velas y media ATR sumando valores vacíos. Pendiente repetir el contraste con Retrasos a 0 ms, contando aperturas y no tratos, con la candidata «Volatilidad ATR 17/81 + MACD 10/26/8» venta GBPUSD H4 (sobre ticks: 23 operaciones, +274) antes de fijar el umbral | H4/R2.6 |
+| D9 | Tolerancias numéricas de paridad MT5 | **Aprobada por Jesús el 2026-12-30:** mismas operaciones y diferencia de beneficio de hasta 2 USD por operación. Contrastes en el año de ticks GBPUSD 2026-01-02 a 2026-12-24: (1) 2026-12-29, SophieQuant 2 operaciones −33,90 USD frente a Strategy Tester 2 operaciones −32,10 USD, diferencia 1,80 USD; (2) 2026-12-30, «Volatilidad ATR 17 sobre su media de 81 + MACD 10/26/8 · Venta» GBPUSD H4, SophieQuant con calentamiento 24 operaciones +208 USD frente a Tester con ticks reales y Retrasos a 0 ms 24 operaciones, todas cortas, +241,33 USD, diferencia 33 USD (aprox. 1,4 USD/operación), atribuible a costes supuestos. Dentro del margen aprobado | H4/R2.6 |
 | D10 | Zona horaria del servidor y sesiones del broker para la muestra de referencia | **Resuelta el 2026-12-29:** el servidor de MT5 de Jesús va GMT+2 en invierno (01:58 en MT5 frente a 00:58 en Madrid) y previsiblemente GMT+3 en verano, el horario habitual de cierre de Nueva York; sesiones GBPUSD 00:00–23:59 hora servidor. SophieQuant trabaja en hora del servidor de MT5, la de los ticks importados: la hora de MT5 no se cambia, se adapta SophieQuant, para que las velas coincidan con MT5 | — (cerrada) |
 
 Esta tabla sustituye a la lista de «decisiones que se congelan en Fase 0» de
