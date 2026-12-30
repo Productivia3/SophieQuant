@@ -221,6 +221,13 @@ antigüedad (primer clic, más antiguas primero; segundo clic, al revés, como
 el resto de columnas). Pulsa **Calcular veredictos** para ejecutar las
 comprobaciones disponibles y selecciona una fila para abrir su ficha.
 
+Cada estrategia tiene un botón **Eliminar** en su fila, y también en su
+ficha. Pide confirmación en el sitio antes de borrar: se eliminan la
+estrategia, sus corridas, veredictos y resultados guardados. Tus datos
+importados y el `.mq5` que ya hubieras guardado fuera no se tocan. Se
+elimina de una en una, a propósito, para que ningún clic accidental vacíe
+el Banco.
+
 En la ficha, las cifras de arriba son las **métricas de generación** y van
 etiquetadas con símbolo, temporalidad, fecha de construcción y dataset y
 periodo de origen. La sección **Probar sobre ticks** es otra prueba distinta,

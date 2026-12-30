@@ -46,6 +46,7 @@ fn main() {
             commands::list_builds,
             commands::cancel_build,
             commands::list_bank,
+            commands::delete_strategy,
             commands::get_strategy,
             commands::export_strategy,
             commands::get_settings,

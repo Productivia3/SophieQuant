@@ -373,6 +373,21 @@ export const api = {
     await delay(90)
     return db.strategies.find(s => s.id === id) ?? null
   },
+  /**
+   * Elimina una estrategia del Banco con sus corridas, veredictos e
+   * historial. En escritorio manda el motor (transacción en SQLite); en el
+   * navegador solo quita la de ejemplo. No toca datos importados ni ningún
+   * .mq5 ya guardado fuera.
+   */
+  async deleteStrategy(id: number): Promise<void> {
+    const r = await real<{ id: number }>('delete_strategy', { strategyId: id })
+    if (r) return
+    if (isTauri()) throw new Error('El motor no confirmó la eliminación de la estrategia.')
+    const i = db.strategies.findIndex(s => s.id === id)
+    if (i < 0) throw new Error('Esa estrategia ya no existe en el Banco.')
+    db.strategies.splice(i, 1)
+    db.runs = db.runs.filter(run => run?.strategyId !== id)
+  },
 
   // robustez
   async runMonteCarlo(strategyId: number, cfg: Record<string, unknown> = {}): Promise<Verdict2> {

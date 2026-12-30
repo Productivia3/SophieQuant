@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useNavigate, useParams, Link } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, Link } from 'react-router-dom'
 import {
   Play, Pause, Square, Database, Download, Wand2, ChevronRight, FileCode2,
-  AlertTriangle, Info, LibraryBig, Lightbulb,
+  AlertTriangle, Info, LibraryBig, Lightbulb, Trash2,
   ArrowDown, ArrowUp, ArrowUpDown,
 } from 'lucide-react'
 import { api, onBuildEvent } from '../lib/api'
@@ -486,12 +486,68 @@ export function S03BuildRun() {
 /* ───────────────────────── S04 · Bank ──────────────────────────── */
 
 
+/**
+ * Eliminar una estrategia, discreto y con confirmación en el sitio, en la
+ * línea de eliminar datos: un clic nunca borra. La confirmación dice qué
+ * se borra y qué no se toca.
+ */
+function DeleteStrategyButton({ id, name, onDeleted }: {
+  id: number
+  name: string
+  onDeleted: (id: number, name: string) => void
+}) {
+  const [confirmando, setConfirmando] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function eliminar() {
+    setBusy(true); setError(null)
+    try {
+      await api.deleteStrategy(id)
+      onDeleted(id, name)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
+
+  if (!confirmando) {
+    return (
+      <Button size="sm" variant="ghost"
+        onClick={e => { e.stopPropagation(); setConfirmando(true) }}
+        aria-label={`Eliminar ${name}`}>
+        <Trash2 size={13} aria-hidden /> Eliminar
+      </Button>
+    )
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1" onClick={e => e.stopPropagation()}>
+      <span className="text-xs text-danger">
+        ¿Eliminar «{name}»? Se borran la estrategia, sus corridas, veredictos
+        y resultados guardados. Tus datos importados y el .mq5 ya guardado
+        fuera no se tocan.
+      </span>
+      <Button size="sm" variant="danger" loading={busy}
+        onClick={() => void eliminar()}
+        aria-label={`Confirmar eliminar ${name}`}>
+        Sí, eliminar
+      </Button>
+      <Button size="sm" variant="ghost" disabled={busy}
+        onClick={() => { setConfirmando(false); setError(null) }}>
+        Cancelar
+      </Button>
+      {error && <span className="text-xs text-danger" role="alert">{error}</span>}
+    </span>
+  )
+}
+
 /** Fila del Banco memorizada: sin esto, cada llegada de veredictos o cambio
  * de orden repintaba la tabla entera y se notaba un tirón (2026-12-28). */
-const BankRow = memo(function BankRow({ s, verdict, onOpen }: {
+const BankRow = memo(function BankRow({ s, verdict, onOpen, onDeleted }: {
   s: StrategyRec
   verdict?: StrategyVerdicts
   onOpen: (id: number) => void
+  onDeleted: (id: number, name: string) => void
 }) {
   const m = s.lastRun?.metrics
   return (
@@ -528,6 +584,9 @@ const BankRow = memo(function BankRow({ s, verdict, onOpen }: {
       <td className="px-3 py-2 text-right font-mono text-xs text-muted">
         {s.robustScore != null ? fmtNum(s.robustScore, 0) : '—'}
       </td>
+      <td className="px-3 py-2">
+        <DeleteStrategyButton id={s.id} name={s.name} onDeleted={onDeleted} />
+      </td>
     </tr>
   )
 })
@@ -535,7 +594,19 @@ const BankRow = memo(function BankRow({ s, verdict, onOpen }: {
 export function S04Bank() {
   const [rows, setRows] = useState<StrategyRec[] | null>(null)
   const navigate = useNavigate()
+  const location = useLocation()
   const abrirEstrategia = useCallback((id: number) => navigate(`/strategy/${id}`), [navigate])
+  const [aviso, setAviso] = useState<string | null>(
+    () => (location.state as { aviso?: string } | null)?.aviso ?? null)
+  const alEliminar = useCallback((id: number, name: string) => {
+    setRows(current => current?.filter(r => r.id !== id) ?? current)
+    setVerdicts(current => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+    setAviso(`Estrategia «${name}» eliminada del Banco.`)
+  }, [])
 
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 
@@ -688,6 +759,9 @@ export function S04Bank() {
           Los veredictos requieren la aplicación de escritorio; el navegador no calcula ni inventa resultados de robustez.
         </p>
       )}
+      {aviso && (
+        <p className="mx-3 mt-3 text-sm text-muted" role="status">{aviso}</p>
+      )}
       {!rows ? <TableSkeleton /> : rows.length === 0 ? (
         <EmptyState title="El banco está vacío"
           hint="Genera tu primera tanda: el motor dejará aquí las estrategias que pasen los filtros."
@@ -711,12 +785,13 @@ export function S04Bank() {
                   {c.help && <HelpTip termId={c.help} />}
                 </th>
               ))}
+              <th className="px-3 py-2 font-medium">Acciones</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {sortedRows.map(s => (
               <BankRow key={s.id} s={s} verdict={verdicts[s.id]}
-                onOpen={abrirEstrategia} />
+                onOpen={abrirEstrategia} onDeleted={alEliminar} />
             ))}
           </tbody>
         </table>
@@ -845,6 +920,12 @@ export function S05Strategy() {
       }>
       {!s ? <TableSkeleton /> : (
         <div className="space-y-4 p-4">
+          <div className="flex justify-end">
+            <DeleteStrategyButton id={s.id} name={s.name}
+              onDeleted={(_id, name) => navigate('/bank', {
+                state: { aviso: `Estrategia «${name}» eliminada del Banco.` },
+              })} />
+          </div>
           <p className="flex flex-wrap items-center gap-2 text-sm text-muted">
             <Badge tone="pending"
               label={s.direction === 'short' ? 'Venta' : 'Compra'} />
