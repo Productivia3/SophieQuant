@@ -123,7 +123,7 @@ export function S01Dashboard() {
           {!builds ? <TableSkeleton /> : builds.length === 0 ? (
             <EmptyState
               title="Aún no hay generaciones"
-              hint="Configura tu primera generación: símbolo, datos, condición semilla y filtros. El motor genera y filtra automáticamente."
+              hint="Configura tu primera generación: símbolo, datos, método de búsqueda y filtros. El motor genera y filtra automáticamente."
               action={<Button variant="primary" onClick={() => navigate('/build/new')}>Empezar una generación</Button>}
             />
           ) : (
@@ -271,16 +271,16 @@ export function S02BuildConfig() {
             </summary>
             <div className="space-y-4 p-3 pt-1">
             <Section title="Búsqueda y volumen">
-              <Row label={<>Condición semilla<HelpTip termId="condicion-semilla" /></>}>
+              <Row label={<>Método de búsqueda<HelpTip termId="metodo-busqueda" /></>}>
                 <select className={selectCls} value={form.templateId}
-                  onChange={e => setForm({ ...form, templateId: +e.target.value })} aria-label="Condición semilla">
+                  onChange={e => setForm({ ...form, templateId: +e.target.value })} aria-label="Método de búsqueda">
                   {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </Row>
               <p className="text-xs text-muted">
                 La búsqueda explora todo el catálogo (8 indicadores y 11 patrones de velas,
                 en compra y en venta) combinando como máximo 3 condiciones de entrada por
-                estrategia. La condición semilla solo orienta parte de las candidatas; no
+                estrategia. El método de búsqueda solo orienta parte de las candidatas; no
                 encierra la búsqueda en una plantilla.
               </p>
               <Row label="Estrategias objetivo">
@@ -297,7 +297,7 @@ export function S02BuildConfig() {
                 <label className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={form.coberturaMatriz} aria-label="Cobertura equilibrada"
                     onChange={e => setForm({ ...form, coberturaMatriz: e.target.checked })} />
-                  <span>método elegido y libre, en compra y en venta, por igual</span>
+                  <span>método de búsqueda elegido y exploración libre, en compra y en venta, por igual</span>
                 </label>
               </Row>
             </Section>
@@ -543,11 +543,13 @@ function DeleteStrategyButton({ id, name, onDeleted }: {
 
 /** Fila del Banco memorizada: sin esto, cada llegada de veredictos o cambio
  * de orden repintaba la tabla entera y se notaba un tirón (2026-12-28). */
-const BankRow = memo(function BankRow({ s, verdict, onOpen, onDeleted }: {
+const BankRow = memo(function BankRow({ s, verdict, onOpen, onDeleted, selected, onToggle }: {
   s: StrategyRec
   verdict?: StrategyVerdicts
   onOpen: (id: number) => void
   onDeleted: (id: number, name: string) => void
+  selected: boolean
+  onToggle: (id: number, checked: boolean) => void
 }) {
   const m = s.lastRun?.metrics
   return (
@@ -555,6 +557,11 @@ const BankRow = memo(function BankRow({ s, verdict, onOpen, onDeleted }: {
       onClick={() => onOpen(s.id)}
       tabIndex={0}
       onKeyDown={e => { if (e.key === 'Enter') onOpen(s.id) }}>
+      <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
+        <input type="checkbox" checked={selected}
+          aria-label={`Seleccionar ${s.name}`}
+          onChange={e => onToggle(s.id, e.target.checked)} />
+      </td>
       <td className="px-3 py-2">
         <span className="flex items-center gap-2">
           {s.status === 'dirty' && <AlertTriangle aria-hidden size={13} className="text-danger" />}
@@ -598,6 +605,19 @@ export function S04Bank() {
   const abrirEstrategia = useCallback((id: number) => navigate(`/strategy/${id}`), [navigate])
   const [aviso, setAviso] = useState<string | null>(
     () => (location.state as { aviso?: string } | null)?.aviso ?? null)
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [confirmMulti, setConfirmMulti] = useState(false)
+  const [multiBusy, setMultiBusy] = useState(false)
+  const [multiError, setMultiError] = useState<string | null>(null)
+  const alternarSeleccion = useCallback((id: number, checked: boolean) => {
+    setSelected(current => {
+      const next = new Set(current)
+      if (checked) next.add(id); else next.delete(id)
+      return next
+    })
+    setConfirmMulti(false)
+    setMultiError(null)
+  }, [])
   const alEliminar = useCallback((id: number, name: string) => {
     setRows(current => current?.filter(r => r.id !== id) ?? current)
     setVerdicts(current => {
@@ -605,8 +625,34 @@ export function S04Bank() {
       delete next[id]
       return next
     })
+    setSelected(current => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
     setAviso(`Estrategia «${name}» eliminada del Banco.`)
   }, [])
+
+  async function eliminarSeleccionadas() {
+    if (!selected.size || multiBusy) return
+    setMultiBusy(true); setMultiError(null)
+    try {
+      const n = await api.deleteStrategies([...selected])
+      setRows(current => current?.filter(r => !selected.has(r.id)) ?? current)
+      setVerdicts(current => {
+        const next = { ...current }
+        for (const id of selected) delete next[id]
+        return next
+      })
+      setSelected(new Set())
+      setConfirmMulti(false)
+      setAviso(`${n} estrategias eliminadas del Banco.`)
+    } catch (e) {
+      setMultiError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMultiBusy(false)
+    }
+  }
 
   useEffect(() => { api.listBank({}).then(setRows) }, [])
 
@@ -762,6 +808,42 @@ export function S04Bank() {
       {aviso && (
         <p className="mx-3 mt-3 text-sm text-muted" role="status">{aviso}</p>
       )}
+      {selected.size > 0 && (
+        <div className="mx-3 mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface p-3">
+          <span className="text-sm text-muted">
+            {selected.size} {selected.size === 1 ? 'estrategia seleccionada' : 'estrategias seleccionadas'}
+          </span>
+          {!confirmMulti ? (
+            <>
+              <Button size="sm" variant="danger" onClick={() => setConfirmMulti(true)}>
+                <Trash2 size={13} aria-hidden /> Eliminar seleccionadas ({selected.size})
+              </Button>
+              <Button size="sm" variant="ghost"
+                onClick={() => { setSelected(new Set()); setMultiError(null) }}>
+                Quitar selección
+              </Button>
+            </>
+          ) : (
+            <>
+              <span className="text-sm text-danger">
+                ¿Eliminar {selected.size} {selected.size === 1 ? 'estrategia' : 'estrategias'}?
+                Se borran las estrategias, sus corridas, veredictos y resultados
+                guardados. Tus datos importados y los .mq5 ya guardados fuera no se tocan.
+              </span>
+              <Button size="sm" variant="danger" loading={multiBusy}
+                onClick={() => void eliminarSeleccionadas()}
+                aria-label={`Confirmar eliminar ${selected.size} estrategias seleccionadas`}>
+                Sí, eliminar {selected.size}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={multiBusy}
+                onClick={() => { setConfirmMulti(false); setMultiError(null) }}>
+                Cancelar
+              </Button>
+            </>
+          )}
+          {multiError && <span className="text-xs text-danger" role="alert">{multiError}</span>}
+        </div>
+      )}
       {!rows ? <TableSkeleton /> : rows.length === 0 ? (
         <EmptyState title="El banco está vacío"
           hint="Genera tu primera tanda: el motor dejará aquí las estrategias que pasen los filtros."
@@ -771,6 +853,18 @@ export function S04Bank() {
           <table className="w-full min-w-[980px] text-sm">
           <thead>
             <tr className="bg-surface text-left text-xs text-muted">
+              <th className="px-3 py-2 font-medium">
+                <input type="checkbox"
+                  aria-label="Seleccionar todas las estrategias visibles"
+                  checked={sortedRows.length > 0 && sortedRows.every(s => selected.has(s.id))}
+                  onChange={e => {
+                    setSelected(e.target.checked
+                      ? new Set(sortedRows.map(s => s.id))
+                      : new Set())
+                    setConfirmMulti(false)
+                    setMultiError(null)
+                  }} />
+              </th>
               {cols.map(c => (
                 <th key={c.key} className="px-3 py-2 font-medium"
                   aria-sort={sort?.key === c.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
@@ -791,7 +885,8 @@ export function S04Bank() {
           <tbody className="divide-y divide-border">
             {sortedRows.map(s => (
               <BankRow key={s.id} s={s} verdict={verdicts[s.id]}
-                onOpen={abrirEstrategia} onDeleted={alEliminar} />
+                onOpen={abrirEstrategia} onDeleted={alEliminar}
+                selected={selected.has(s.id)} onToggle={alternarSeleccion} />
             ))}
           </tbody>
         </table>

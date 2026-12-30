@@ -59,9 +59,9 @@ export const glossary: GlossaryTerm[] = [
     good: 'Timeframes pequeños dan más operaciones y más costes; grandes, menos operaciones y señales más lentas.',
   },
   {
-    id: 'condicion-semilla', term: 'Condición semilla',
-    short: 'Una condición de partida que orienta parte de la búsqueda. No encierra la búsqueda: el resto explora todo el catálogo.',
-    example: 'Con semilla «cruce de medias», parte de las candidatas parten de ahí y el resto prueba otras combinaciones.',
+    id: 'metodo-busqueda', term: 'Método de búsqueda',
+    short: 'La idea de partida que orienta parte de la búsqueda, por ejemplo cruce de medias o ruptura con filtro de tendencia. No es la semilla: la semilla es solo el número del azar. Y no encierra la búsqueda: el resto explora todo el catálogo.',
+    example: 'Con método «cruce de medias», parte de las candidatas parten de ahí y el resto prueba otras combinaciones. Cambiar el método cambia la idea; cambiar la semilla solo cambia la tanda.',
   },
   {
     id: 'semilla-busqueda', term: 'Semilla de búsqueda',
@@ -71,8 +71,8 @@ export const glossary: GlossaryTerm[] = [
   },
   {
     id: 'cobertura-equilibrada', term: 'Cobertura equilibrada',
-    short: 'La exploración reparte las candidatas por igual entre método elegido y exploración libre, y entre compra y venta, en vez de dejarlo al azar.',
-    example: 'De cada 24 candidatas nuevas, 6 parten del método elegido en compra, 6 en venta, 6 exploran libre en compra y 6 en venta.',
+    short: 'La exploración reparte las candidatas por igual entre el método de búsqueda elegido y la exploración libre, y entre compra y venta, en vez de dejarlo al azar.',
+    example: 'De cada 24 candidatas nuevas, 6 parten del método de búsqueda elegido en compra, 6 en venta, 6 exploran libre en compra y 6 en venta.',
     good: 'Déjala activada salvo que quieras reproducir una búsqueda antigua tal cual.',
   },
   {

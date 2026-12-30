@@ -165,6 +165,7 @@ const db = {
   runs: strategiesSeed.map(s => s.lastRun) as BacktestRunRec[],
   /** Historial de analisis (solo en el fake: en escritorio va en la base de datos). */
   analysisRuns: [] as AnalysisRun[],
+  demoEvents: [] as DemoEventRec[],
 }
 
 const delay = (ms = 220) => new Promise(r => setTimeout(r, ms))
@@ -387,6 +388,72 @@ export const api = {
     if (i < 0) throw new Error('Esa estrategia ya no existe en el Banco.')
     db.strategies.splice(i, 1)
     db.runs = db.runs.filter(run => run?.strategyId !== id)
+  },
+
+  /**
+   * Elimina varias estrategias del Banco de una vez. En escritorio el
+   * motor lo hace en una sola transacción (todas o ninguna); en el
+   * navegador solo quita las de ejemplo. No toca datos importados.
+   */
+  async deleteStrategies(ids: number[]): Promise<number> {
+    const unicos = [...new Set(ids)]
+    if (!unicos.length) throw new Error('No hay ninguna estrategia seleccionada para eliminar.')
+    const r = await real<{ eliminadas: number }>('delete_strategies', { strategyIds: unicos })
+    if (r) return r.eliminadas
+    if (isTauri()) throw new Error('El motor no confirmó la eliminación de las estrategias.')
+    for (const id of unicos) {
+      if (!db.strategies.some(s => s.id === id)) {
+        throw new Error('No se ha eliminado ninguna: una de las seleccionadas ya no existe en el Banco.')
+      }
+    }
+    db.strategies = db.strategies.filter(s => !unicos.includes(s.id))
+    db.runs = db.runs.filter(run => !unicos.includes(run?.strategyId))
+    return unicos.length
+  },
+
+  // ── Seguimiento demo automático desde MT5 (H8) ─────────────────────
+  // El EA escribe solo MQL5/Files/SophieQuant/demo_<magic>.csv; aquí se
+  // importa ese fichero. Nada de registro manual ni datos de cuenta.
+  async pickDemoLogFile(): Promise<string | null> {
+    if (!isTauri()) return null
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const res = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Registro demo de SophieQuant (CSV)', extensions: ['csv', 'txt'] }],
+    })
+    return typeof res === 'string' ? res : null
+  },
+  async importDemoLogFromPath(path: string): Promise<DemoImportResult> {
+    const r = await realStrict<DemoImportResult>('import_demo_log', { path })
+    if (!r) throw new Error('La importación del registro demo requiere la aplicación de escritorio.')
+    return r
+  },
+  /** Navegador: mismo formato y mismo resumen, en memoria. */
+  async importDemoLogText(texto: string): Promise<DemoImportResult> {
+    if (isTauri()) throw new Error('En escritorio elige el fichero con el selector.')
+    const { eventos, descartadas } = parseDemoLogText(texto)
+    let nuevos = 0
+    for (const e of eventos) {
+      const clave = `${e.magic}|${e.dealTicket}|${e.evento}|${e.epoch}|${e.comentario}`
+      if (!db.demoEvents.some(x =>
+        `${x.magic}|${x.dealTicket}|${x.evento}|${x.epoch}|${x.comentario}` === clave)) {
+        db.demoEvents.push(e)
+        nuevos += 1
+      }
+    }
+    return {
+      nuevos,
+      repetidos: eventos.length - nuevos,
+      descartadas,
+      resumen: demoSummaryFromEvents(db.demoEvents),
+    }
+  },
+  async listDemoSummary(): Promise<DemoSummaryRow[]> {
+    const r = await real<DemoSummaryRow[]>('list_demo_summary')
+    if (r) return r
+    if (isTauri()) throw new Error('El motor no devolvió el seguimiento demo.')
+    return demoSummaryFromEvents(db.demoEvents)
   },
 
   // robustez
@@ -1705,6 +1772,132 @@ export interface SavedStrategy {
   oosFrac: number
   nTrades: number
   preview?: boolean
+}
+
+// ── Seguimiento demo automático desde MT5 ───────────────────────────
+export interface DemoEventRec {
+  evento: string
+  epoch: number
+  magic: number
+  simbolo: string
+  timeframe: string
+  dealTicket: number
+  positionTicket: number
+  direccion: string
+  lotes: number
+  precio: number
+  beneficio: number
+  swap: number
+  comision: number
+  motivo: string
+  comentario: string
+}
+export interface DemoSummaryRow {
+  magic: number
+  strategyId: number | null
+  nombre: string
+  simbolo: string
+  timeframe: string
+  aperturas: number
+  cerradas: number
+  abiertas: number
+  ganadoras: number
+  beneficioNeto: number
+  drawdownCerrado: number
+  rechazos: number
+  avisos: string[]
+  ultimaEpoch: number
+  esperado: {
+    beneficioNetoBacktest: number
+    operacionesBacktest: number
+    maxDdBacktest: number
+    beneficioPorOperacion: number | null
+  } | null
+}
+export interface DemoImportResult {
+  nuevos: number
+  repetidos: number
+  descartadas: number
+  resumen: DemoSummaryRow[]
+}
+
+/** Mismo formato que parsea el motor: «;» y decimales con punto. */
+export function parseDemoLogText(texto: string): { eventos: DemoEventRec[]; descartadas: number } {
+  const eventos: DemoEventRec[] = []
+  let descartadas = 0
+  for (const cruda of texto.split(/\r?\n/)) {
+    const linea = cruda.trim().replace(/^\uFEFF/, '')
+    if (!linea || linea.toLowerCase().startsWith('version')) continue
+    const c = linea.split(';')
+    if (c.length < 16 || !['inicio', 'apertura', 'cierre', 'rechazo', 'aviso'].includes(c[1].trim().toLowerCase())) {
+      descartadas += 1
+      continue
+    }
+    const num = (i: number) => parseFloat(c[i].replace(',', '.')) || 0
+    const entero = (i: number) => parseInt(c[i], 10) || 0
+    eventos.push({
+      evento: c[1].trim().toLowerCase(), epoch: entero(2), magic: entero(3),
+      simbolo: c[4].trim(), timeframe: c[5].trim(), dealTicket: entero(6),
+      positionTicket: entero(7), direccion: c[8].trim().toLowerCase(),
+      lotes: num(9), precio: num(10), beneficio: num(11), swap: num(12),
+      comision: num(13), motivo: c[14].trim(), comentario: c.slice(15).join(';').trim(),
+    })
+  }
+  if (!eventos.length) {
+    throw new Error('No se reconoció ninguna línea del registro. Debe ser el demo_<magic>.csv que escribe el EA de SophieQuant en MQL5/Files/SophieQuant.')
+  }
+  return { eventos, descartadas }
+}
+
+function demoSummaryFromEvents(eventos: DemoEventRec[]): DemoSummaryRow[] {
+  const porMagic = new Map<number, DemoEventRec[]>()
+  for (const e of [...eventos].sort((a, b) => a.epoch - b.epoch)) {
+    porMagic.set(e.magic, [...(porMagic.get(e.magic) ?? []), e])
+  }
+  return [...porMagic.entries()].map(([magic, lista]) => {
+    const strategyId = magic - 910_000_000
+    const estrategia = db.strategies.find(s => s.id === strategyId)
+    let aperturas = 0, cerradas = 0, ganadoras = 0, neto = 0
+    let acumulado = 0, pico = 0, dd = 0, rechazos = 0
+    const avisos: string[] = []
+    for (const e of lista) {
+      if (e.evento === 'apertura') aperturas += 1
+      if (e.evento === 'cierre') {
+        cerradas += 1
+        const resultado = e.beneficio + e.swap + e.comision
+        neto += resultado
+        if (resultado > 0) ganadoras += 1
+        acumulado += resultado
+        pico = Math.max(pico, acumulado)
+        dd = Math.max(dd, pico - acumulado)
+      }
+      if (e.evento === 'rechazo') {
+        rechazos += 1
+        if (avisos.length < 5) avisos.push(`Rechazo: ${e.motivo} ${e.comentario}`.trim())
+      }
+      if (e.evento === 'aviso' && avisos.length < 5) avisos.push(`${e.motivo} ${e.comentario}`.trim())
+    }
+    const m = estrategia?.lastRun?.metrics
+    return {
+      magic,
+      strategyId: estrategia ? strategyId : null,
+      nombre: estrategia?.name ?? `EA con magic ${magic} (sin estrategia en el Banco)`,
+      simbolo: lista.find(e => e.simbolo)?.simbolo ?? '',
+      timeframe: lista.find(e => e.timeframe)?.timeframe ?? '',
+      aperturas, cerradas, abiertas: Math.max(0, aperturas - cerradas),
+      ganadoras,
+      beneficioNeto: Math.round(neto * 100) / 100,
+      drawdownCerrado: Math.round(dd * 100) / 100,
+      rechazos, avisos,
+      ultimaEpoch: Math.max(0, ...lista.map(e => e.epoch)),
+      esperado: m ? {
+        beneficioNetoBacktest: m.netProfit,
+        operacionesBacktest: m.nTrades,
+        maxDdBacktest: m.maxDD,
+        beneficioPorOperacion: m.nTrades ? Math.round(m.netProfit / m.nTrades * 100) / 100 : null,
+      } : null,
+    }
+  })
 }
 
 // ── Verificacion del export ─────────────────────────────────────────

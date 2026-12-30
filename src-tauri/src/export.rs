@@ -167,6 +167,10 @@ pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportC
         "Mira el informe del tester de MT5 (informe de operaciones) y compara el equity linea a linea con el del backtest.".to_string(),
         "Las barras ausentes durante horas de negociacion pueden afectar las senales; los intervalos estimados tambien pueden corresponder a cierres normales del mercado.".to_string(),
         "Recuerda: el backtest es de posicion fija y una posicion cada vez. Si activas el lotaje por riesgo en el EA, los numeros dejan de ser comparables.".to_string(),
+        format!(
+            "Registro demo automatico: el EA escribe cada apertura, cierre y rechazo en MQL5/Files/SophieQuant/demo_{}.csv. En SophieQuant, «Seguimiento demo» importa ese fichero y resume por estrategia; reimportarlo cada semana solo anade lo nuevo. Sin registro manual y sin datos de cuenta.",
+            magic_number(ctx, name, rule)
+        ),
         "Este EA no garantiza rentabilidad: es la traduccion de la regla probada, nada mas.".to_string(),
     ];
     serde_json::json!({
@@ -318,6 +322,8 @@ fn mql5(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportContext) -> String
 //| comision {comision} por lote, lote fijo {lotes} y balance {balance}.
 //| Senales con la vela cerrada; ejecucion al abrir la siguiente.
 //| Stop/objetivo/trailing en ATR; no cuentan como condiciones.
+//| Registro demo automatico: escribe cada apertura, cierre y rechazo en
+//| MQL5/Files/SophieQuant/demo_<magic>.csv para importarlo en SophieQuant.
 //| Este EA no garantiza rentabilidad.
 //+------------------------------------------------------------------+
 #property version   "1.00"
@@ -342,6 +348,88 @@ int hAtr = INVALID_HANDLE;
 datetime ultimaVela = 0;
 bool cierrePendiente = false;
 double distanciaTrailing = 0.0; // fijada al abrir, como en el motor de SophieQuant
+
+
+// Registro demo automatico (sin registro manual): cada apertura, cierre y
+// rechazo se anota en MQL5/Files/SophieQuant/demo_<magic>.csv. SophieQuant
+// importa ese fichero en «Seguimiento demo» y resume por estrategia.
+// Solo lleva operaciones de este EA: ningun dato de cuenta.
+string LimpiarCampo(string s)
+{{
+   StringReplace(s, ";", ",");
+   StringReplace(s, "\n", " ");
+   StringReplace(s, "\r", " ");
+   return s;
+}}
+
+void RegistrarDemo(string evento, ulong dealTicket, ulong posicion,
+                   string direccion, double lotes, double precio,
+                   double beneficio, double swap, double comision,
+                   string motivo, string comentario)
+{{
+   string ruta = "SophieQuant\\demo_" + IntegerToString(InpMagic) + ".csv";
+   int h = FileOpen(ruta, FILE_READ | FILE_WRITE | FILE_CSV | FILE_ANSI, ';');
+   if (h == INVALID_HANDLE)
+   {{
+      PrintFormat("SophieQuant: no se pudo escribir el registro demo %s (error %d).",
+                  ruta, GetLastError());
+      return;
+   }}
+   if (FileSize(h) == 0)
+      FileWrite(h, "version", "evento", "epoch", "magic", "simbolo",
+                "timeframe", "deal", "posicion", "direccion", "lotes",
+                "precio", "beneficio", "swap", "comision", "motivo",
+                "comentario");
+   FileSeek(h, 0, SEEK_END);
+   FileWrite(h, 1, evento, (long)TimeCurrent(), InpMagic, _Symbol,
+             InpTimeframeEsperado, (long)dealTicket, (long)posicion,
+             direccion, DoubleToString(lotes, 2),
+             DoubleToString(precio, _Digits),
+             DoubleToString(beneficio, 2), DoubleToString(swap, 2),
+             DoubleToString(comision, 2), LimpiarCampo(motivo),
+             LimpiarCampo(comentario));
+   FileClose(h);
+}}
+
+string MotivoDeal(long razon)
+{{
+   if (razon == DEAL_REASON_SL) return "stop";
+   if (razon == DEAL_REASON_TP) return "objetivo";
+   if (razon == DEAL_REASON_EXPERT) return "experto";
+   if (razon == DEAL_REASON_CLIENT) return "manual";
+   if (razon == DEAL_REASON_MOBILE) return "movil";
+   if (razon == DEAL_REASON_WEB) return "web";
+   if (razon == DEAL_REASON_SO) return "stop-out";
+   return "otro";
+}}
+
+// Cada deal propio queda registrado al ejecutarse: apertura si entra,
+// cierre si sale (con beneficio, swap y comision reales de MT5).
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+{{
+   if (trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
+   ulong deal = trans.deal;
+   if (deal == 0 || !HistoryDealSelect(deal)) return;
+   if (HistoryDealGetInteger(deal, DEAL_MAGIC) != InpMagic) return;
+   if (HistoryDealGetString(deal, DEAL_SYMBOL) != _Symbol) return;
+   long entrada = HistoryDealGetInteger(deal, DEAL_ENTRY);
+   string evento = (entrada == DEAL_ENTRY_IN) ? "apertura" : "cierre";
+   long tipo = HistoryDealGetInteger(deal, DEAL_TYPE);
+   string direccion = (tipo == DEAL_TYPE_BUY) ? "compra"
+                    : (tipo == DEAL_TYPE_SELL) ? "venta" : "otra";
+   RegistrarDemo(evento, deal,
+                 (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID),
+                 direccion,
+                 HistoryDealGetDouble(deal, DEAL_VOLUME),
+                 HistoryDealGetDouble(deal, DEAL_PRICE),
+                 HistoryDealGetDouble(deal, DEAL_PROFIT),
+                 HistoryDealGetDouble(deal, DEAL_SWAP),
+                 HistoryDealGetDouble(deal, DEAL_COMMISSION),
+                 MotivoDeal(HistoryDealGetInteger(deal, DEAL_REASON)),
+                 HistoryDealGetString(deal, DEAL_COMMENT));
+}}
 
 double Valor(int handle, int buffer, int shift)
 {{
@@ -388,6 +476,8 @@ int OnInit()
    hAtr = iATR(_Symbol, PERIOD_CURRENT, 14);
 {init}   if (hAtr == INVALID_HANDLE) return INIT_FAILED;
    PrintFormat("SophieQuant: EA listo. Magic %I64d, huella {hash}.", InpMagic);
+   RegistrarDemo("inicio", 0, 0, "", 0.0, 0.0, 0.0, 0.0, 0.0,
+                 "arranque", "huella {hash}");
    return INIT_SUCCEEDED;
 }}
 void OnDeinit(const int reason) {{}}
@@ -431,6 +521,9 @@ bool ComprobarResultado(string accion)
       return true;
    PrintFormat("SophieQuant: %s rechazada por el broker. Codigo %u: %s",
                accion, ret, trade.ResultRetcodeDescription());
+   RegistrarDemo("rechazo", 0, 0, "", 0.0, 0.0, 0.0, 0.0, 0.0,
+                 IntegerToString(ret),
+                 accion + ": " + trade.ResultRetcodeDescription());
    return false;
 }}
 
@@ -1013,6 +1106,16 @@ mod tests {
         assert!(code.contains("bool salida1 = entradaL1;"), "cierre short espejo");
         assert!(code.contains("InpTrailAtr          = 0.0;"));
         assert!(code.contains("nuevoSl < slActual"), "trailing short solo baja el stop");
+    }
+
+    #[test]
+    fn export_registra_demo_automatico_en_fichero_por_magic() {
+        let code = strategy_code(Platform::Mql5, "S001", Template::MaCross, [12.0, 48.0, 0.0], Direction::Short);
+        assert!(code.contains("OnTradeTransaction"), "registra deals al ejecutarse");
+        assert!(code.contains(r"SophieQuant\\demo_"), "fichero en MQL5/Files/SophieQuant: {code}");
+        assert!(code.contains("RegistrarDemo(\"rechazo\""), "los rechazos tambien se registran");
+        assert!(code.contains("DEAL_PROFIT") && code.contains("DEAL_SWAP")
+            && code.contains("DEAL_COMMISSION"), "beneficio real de MT5");
     }
 
     #[test]

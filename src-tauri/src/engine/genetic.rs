@@ -745,7 +745,7 @@ pub fn build(
     }
     if bcfg.cobertura_matriz {
         summary.push(format!(
-            "Cobertura equilibrada de la exploración: método elegido en compra {}, en venta {}; exploración libre en compra {}, en venta {}.",
+            "Cobertura equilibrada de la exploración: método de búsqueda elegido en compra {}, en venta {}; exploración libre en compra {}, en venta {}.",
             celdas_matriz[0], celdas_matriz[1], celdas_matriz[2], celdas_matriz[3]
         ));
     }

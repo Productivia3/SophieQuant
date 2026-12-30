@@ -128,9 +128,9 @@ test.describe('F01 generar estrategias', () => {
     await page.goto('/#/build/new')
     await expect(page.getByLabel('Símbolo')).toBeVisible()
     // modo simple: la semilla vive tras «Opciones avanzadas»
-    await expect(page.getByLabel('Condición semilla', { exact: true })).toBeHidden()
+    await expect(page.getByLabel('Método de búsqueda', { exact: true })).toBeHidden()
     await page.getByText('Opciones avanzadas').click()
-    await expect(page.getByLabel('Condición semilla', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Método de búsqueda', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: /generar estrategias/i }).click()
     // S03: página de build en vivo
     await expect(page.getByRole('progressbar')).toBeVisible()
@@ -288,14 +288,14 @@ test.describe('F02 revisar resultados', () => {
     await mockBankEngine(page, 180)
     await page.goto('/#/bank')
     const nombres = () => page.locator('tbody tr').evaluateAll(rows =>
-      rows.map(row => (row.querySelector('td')?.textContent?.trim() ?? '').replace(/(Compra|Venta)$/, '')))
+      rows.map(row => (row.querySelectorAll('td')[1]?.textContent?.trim() ?? '').replace(/(Compra|Venta)$/, '')))
 
     await expect(page.locator('tbody tr')).toHaveCount(4)
     const alpha = page.locator('tbody tr').filter({ hasText: 'Alpha' })
-    // columnas: Estrategia, Símbolo, TF, Construida, Beneficio neto, PF…
-    await expect(alpha.locator('td').nth(4)).not.toHaveText('—')
+    // columnas: casilla, Estrategia, Símbolo, TF, Construida, Beneficio neto, PF…
     await expect(alpha.locator('td').nth(5)).not.toHaveText('—')
-    await expect(alpha.locator('td').nth(1)).toHaveText('EURUSD')
+    await expect(alpha.locator('td').nth(6)).not.toHaveText('—')
+    await expect(alpha.locator('td').nth(2)).toHaveText('EURUSD')
     // BUG-021: el primer clic ordena ascendente y el segundo descendente
     // (guía de usuario / caso manual C5), también en columnas numéricas.
     // Delta no tiene métricas: queda última en ambas direcciones.

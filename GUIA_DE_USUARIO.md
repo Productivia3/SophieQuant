@@ -20,10 +20,11 @@ en esta versión.
 7. [Editar y mejorar una estrategia](#7-editar-y-mejorar-una-estrategia)
 8. [Carteras y Laboratorio](#8-carteras-y-laboratorio)
 9. [Exportar a MetaTrader](#9-exportar-a-metatrader)
-10. [Qué hace cada módulo](#10-qué-hace-cada-módulo)
-11. [Problemas frecuentes](#11-problemas-frecuentes)
-12. [Glosario sencillo](#12-glosario-sencillo)
-13. [Privacidad y copia de seguridad](#13-privacidad-y-copia-de-seguridad)
+10. [Seguimiento demo automático](#10-seguimiento-demo-automático)
+11. [Qué hace cada módulo](#11-qué-hace-cada-módulo)
+12. [Problemas frecuentes](#12-problemas-frecuentes)
+13. [Glosario sencillo](#13-glosario-sencillo)
+14. [Privacidad y copia de seguridad](#14-privacidad-y-copia-de-seguridad)
 
 Para validar la aplicación paso a paso, consulta también la
 [Guía de pruebas manuales](./PRUEBAS_MANUALES.md).
@@ -170,7 +171,10 @@ QFD para conservar el formato binario del dataset.
 2. En **Símbolo**, elige el mismo mercado que importaste.
 3. En **Timeframe**, elige la temporalidad que aparece como lista para ese
    símbolo.
-4. En **Plantilla base**, deja una de las plantillas disponibles. En esta versión
+4. En **Opciones avanzadas → Método de búsqueda**, deja uno de los métodos
+   disponibles. Es la idea de partida que orienta parte de la búsqueda; no
+   es la **semilla de búsqueda**, que es solo el número del azar (misma
+   semilla y mismos datos = mismas candidatas). En esta versión los métodos
    son:
    - **Cruce de medias**: compara una media rápida y otra lenta.
    - **Reversión osciladora**: usa niveles del RSI para buscar rebotes.
@@ -230,9 +234,11 @@ Selecciona una fila para abrir su ficha.
 Cada estrategia tiene un botón **Eliminar** en su fila, y también en su
 ficha. Pide confirmación en el sitio antes de borrar: se eliminan la
 estrategia, sus corridas, veredictos y resultados guardados. Tus datos
-importados y el `.mq5` que ya hubieras guardado fuera no se tocan. Se
-elimina de una en una, a propósito, para que ningún clic accidental vacíe
-el Banco.
+importados y el `.mq5` que ya hubieras guardado fuera no se tocan. Para
+borrar varias de una vez, marca sus casillas en la primera columna (o la
+casilla de la cabecera para seleccionar todas las visibles) y pulsa
+**Eliminar seleccionadas (N)**: pide la misma confirmación diciendo cuántas
+se borran, y cancelar no borra nada.
 
 En la ficha, las cifras de arriba son las **métricas de generación** y van
 etiquetadas con símbolo, temporalidad, fecha de construcción y dataset y
@@ -445,7 +451,22 @@ El motor tiene tres plantillas disponibles y genera estrategias solo de compra
 del backtest pueden diferir de los de tu bróker. Comprueba la lista que aparece
 al generar el EA antes de comparar resultados o plantearte usarlo.
 
-## 10. Qué hace cada módulo
+## 10. Seguimiento demo automático
+
+Cuando pongas un EA en una cuenta demo, no tienes que apuntar nada: el EA
+escribe solo cada apertura, cierre y rechazo en
+`MQL5/Files/SophieQuant/demo_<magic>.csv` de tu MT5 (Archivo → Abrir carpeta
+de datos → MQL5 → Files → SophieQuant). En **Seguimiento demo** pulsa
+**Importar registro de MT5**, elige ese fichero y verás por estrategia
+operaciones cerradas, beneficio neto, ganadoras, drawdown de la curva ya
+cerrada, rechazos y avisos, junto a lo que hizo en el backtest para comparar
+sin prometer que la demo repita el pasado. Reimportar el mismo fichero cada
+semana solo añade lo nuevo. El fichero solo lleva operaciones del propio EA:
+ningún dato de cuenta ni credenciales. Si el EA ya estaba en demo antes de
+esta versión, vuelve a exportarlo, compílalo y sustitúyelo en el gráfico
+para que empiece a escribir su registro.
+
+## 11. Qué hace cada módulo
 
 | Módulo | Para qué sirve | ¿Cuándo usarlo? |
 | --- | --- | --- |
@@ -463,11 +484,12 @@ al generar el EA antes de comparar resultados o plantearte usarlo.
 | **Laboratorio** | Ver análisis agregados, historial y simulaciones. | Para consultar las estrategias del banco. |
 | **Datos** | Ver símbolos e históricos registrados. | Para consultar los datos cargados; usa «Importar histórico» para añadir un CSV. |
 | **Gestor de datos** | Importar barras y ticks, crear temporalidades mayores y exportar datasets. | Para preparar históricos. |
-| **Exportar código** | Generar código MetaTrader 5. | Solo después de validar la estrategia y revisar supuestos. |
+| **Exportar a MT5** | Generar código MetaTrader 5. | Solo después de validar la estrategia y revisar supuestos. |
+| **Seguimiento demo** | Importar el registro automático del EA y ver la demo por estrategia. | Una vez por semana mientras corra la demo. |
 | **Ajustes** | Modificar los metadatos de mercado que usa el motor. | Solo si sabes los valores de tu bróker. |
 | **Paridad / Sistema de diseño** | Pantallas de información y diseño del propio producto. | No son necesarias para el uso de trading. |
 
-## 11. Problemas frecuentes
+## 12. Problemas frecuentes
 
 ### «CSV con solo 0 barras útiles» o muchas filas descartadas
 
@@ -513,7 +535,7 @@ las diferencias entre barras y ticks. Consulta el checklist que acompaña al
 código. Si hay errores al compilar o resultados distintos, no lo uses en una
 cuenta real.
 
-## 12. Glosario sencillo
+## 13. Glosario sencillo
 
 - **Dataset**: archivo de precios que el programa puede usar para probar reglas.
 - **Barra**: resumen del precio durante un intervalo; incluye apertura, máximo,
@@ -536,7 +558,7 @@ cuenta real.
 - **MAE / MFE**: excursión adversa máxima (lo peor que fue una operación antes
   de cerrar) y excursión favorable máxima (lo mejor que llegó a estar).
 
-## 13. Privacidad y copia de seguridad
+## 14. Privacidad y copia de seguridad
 
 SophieQuant guarda estrategias, ajustes y datos en el ordenador. En Windows, la
 carpeta local habitual es:

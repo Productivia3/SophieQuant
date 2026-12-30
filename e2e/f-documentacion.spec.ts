@@ -99,7 +99,7 @@ test.describe('Simple por defecto', () => {
     await page.goto('/#/build/new')
     await expect(page.getByLabel('Símbolo')).toBeVisible()
     await expect(page.getByRole('button', { name: /generar estrategias/i })).toBeEnabled()
-    await expect(page.getByLabel('Condición semilla', { exact: true })).toBeHidden()
+    await expect(page.getByLabel('Método de búsqueda', { exact: true })).toBeHidden()
     await expect(page.getByLabel(/exigir robustez estricta/i)).toBeHidden()
     await expect(page.getByLabel('Semilla de búsqueda', { exact: true })).toBeHidden()
     await expect(page.getByLabel('Cobertura equilibrada', { exact: true })).toBeHidden()

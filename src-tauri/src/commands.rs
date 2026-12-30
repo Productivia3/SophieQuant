@@ -1277,10 +1277,20 @@ pub fn delete_strategy(
     delete_strategy_registered(&db, strategy_id)
 }
 
+/// Elimina varias estrategias del Banco de una vez, en una sola
+/// transacción: o se borran todas las seleccionadas o no se borra ninguna.
+#[tauri::command]
+pub fn delete_strategies(
+    state: State<AppState>, strategy_ids: Vec<i64>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.lock();
+    delete_strategies_registered(&db, &strategy_ids)
+}
+
 /// Borrado sin Tauri, para poder testearlo. Explícito tabla a tabla en una
 /// transacción: no se depende de que el pragma foreign_keys esté activo en
 /// esta conexión, y si algo falla no se borra nada a medias.
-pub fn delete_strategy_registered(
+fn delete_strategy_inner(
     db: &Connection, strategy_id: i64,
 ) -> Result<serde_json::Value, String> {
     let nombre: Option<String> = db
@@ -1296,6 +1306,7 @@ pub fn delete_strategy_registered(
     })?;
 
     let borrar = |db: &Connection| -> Result<serde_json::Value, String> {
+        // (cuerpo compartido por el borrado individual y el múltiple)
         let mut conteos = serde_json::Map::new();
         // custom_analyses se crea bajo demanda; si aún no existe, nada que borrar.
         let existe_custom: bool = db
@@ -1320,6 +1331,24 @@ pub fn delete_strategy_registered(
                 .execute("delete from custom_analyses where strategy_id = ?1", q![strategy_id])
                 .map_err(|e| e.to_string())?;
             conteos.insert("analisisPersonalizados".into(), serde_json::json!(n));
+        }
+        // Registro demo de esta estrategia (magic = 910000000 + id): si la
+        // estrategia desaparece del Banco, su seguimiento demo también.
+        let existe_demo: bool = db
+            .query_row(
+                "select count(*) from sqlite_master where type = 'table' and name = 'demo_events'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())? > 0;
+        if existe_demo {
+            let n = db
+                .execute(
+                    "delete from demo_events where magic = ?1",
+                    q![910_000_000 + strategy_id],
+                )
+                .map_err(|e| e.to_string())?;
+            conteos.insert("registroDemo".into(), serde_json::json!(n));
         }
         // Corridas de cartera guardadas que incluían esta estrategia: sin
         // ella sus pesos y métricas ya no describen ninguna cartera real.
@@ -1357,8 +1386,14 @@ pub fn delete_strategy_registered(
         }))
     };
 
+    borrar(db)
+}
+
+pub fn delete_strategy_registered(
+    db: &Connection, strategy_id: i64,
+) -> Result<serde_json::Value, String> {
     db.execute_batch("begin immediate").map_err(|e| e.to_string())?;
-    match borrar(db) {
+    match delete_strategy_inner(db, strategy_id) {
         Ok(resultado) => {
             db.execute_batch("commit").map_err(|e| e.to_string())?;
             Ok(resultado)
@@ -1368,6 +1403,72 @@ pub fn delete_strategy_registered(
             Err(format!("no se ha podido eliminar la estrategia: {e}"))
         }
     }
+}
+
+/// Borrado múltiple sin Tauri, para poder testearlo. Una sola transacción
+/// para toda la selección: si alguna ya no existe, no se borra ninguna y
+/// el error lo dice, para no dejar el Banco a medias sin que se note.
+pub fn delete_strategies_registered(
+    db: &Connection, strategy_ids: &[i64],
+) -> Result<serde_json::Value, String> {
+    let mut ids: Vec<i64> = Vec::new();
+    for id in strategy_ids {
+        if !ids.contains(id) { ids.push(*id); }
+    }
+    if ids.is_empty() {
+        return Err("no hay ninguna estrategia seleccionada para eliminar.".into());
+    }
+    db.execute_batch("begin immediate").map_err(|e| e.to_string())?;
+    let resultado = (|| -> Result<Vec<serde_json::Value>, String> {
+        let mut borradas = Vec::new();
+        for id in &ids {
+            borradas.push(delete_strategy_inner(db, *id)?);
+        }
+        Ok(borradas)
+    })();
+    match resultado {
+        Ok(borradas) => {
+            db.execute_batch("commit").map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "eliminadas": borradas.len(),
+                "estrategias": borradas,
+            }))
+        }
+        Err(e) => {
+            let _ = db.execute_batch("rollback");
+            Err(format!(
+                "no se ha eliminado ninguna estrategia de la selección: {e}"))
+        }
+    }
+}
+
+/// Importa el registro demo que el EA escribe solo en
+/// MQL5/Files/SophieQuant/demo_<magic>.csv. Reimportar el mismo fichero
+/// cada semana solo añade lo nuevo; no se guarda ningún dato de cuenta.
+#[tauri::command]
+pub fn import_demo_log(
+    state: State<AppState>, path: String,
+) -> Result<serde_json::Value, String> {
+    let texto = std::fs::read_to_string(&path).map_err(|e| {
+        format!("no se ha podido leer el registro demo elegido: {e}")
+    })?;
+    let (eventos, descartadas) = crate::engine::demo::parse_demo_log(&texto)?;
+    let db = state.db.lock();
+    let (nuevos, repetidos) = crate::engine::demo::import_demo_events(&db, &eventos)?;
+    Ok(serde_json::json!({
+        "nuevos": nuevos,
+        "repetidos": repetidos,
+        "descartadas": descartadas,
+        "resumen": crate::engine::demo::demo_summary(&db)?,
+    }))
+}
+
+#[tauri::command]
+pub fn list_demo_summary(
+    state: State<AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = state.db.lock();
+    crate::engine::demo::demo_summary(&db)
 }
 
 fn list_bank_rows(db: &Connection) -> Result<Vec<serde_json::Value>, String> {
@@ -3912,6 +4013,59 @@ mod tests {
         let err = delete_strategy_registered(&conn, sid).unwrap_err();
         assert!(err.contains("ya no existe"), "{err}");
         assert_eq!(cuenta("select count(*) from strategies"), 1);
+    }
+
+    /// Eliminar varias estrategias de una vez: una sola transacción, o
+    /// todas o ninguna; los datos importados no se tocan.
+    #[test]
+    fn eliminar_varias_estrategias_es_todo_o_nada() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')", [],
+        ).unwrap();
+        let sym = conn.last_insert_rowid();
+        conn.execute(
+            "insert into data_files (symbol_id, timeframe, storage_kind, file_path, status)
+             values (?1, 'h4', 'imported_csv', 'gbpusd.qfn', 'ready')", q![sym],
+        ).unwrap();
+        let dataset = conn.last_insert_rowid();
+        let mk = |nombre: &str| {
+            conn.execute(
+                "insert into strategies (name, symbol_id, timeframe, origin, logic)
+                 values (?1, ?2, 'h4', 'builder', '{}')", q![nombre, sym],
+            ).unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "insert into backtest_runs (strategy_id, data_file_id, engine_cfg)
+                 values (?1, ?2, '{}')", q![id, dataset],
+            ).unwrap();
+            id
+        };
+        let a = mk("A");
+        let b = mk("B");
+        let c = mk("Se queda");
+        let cuenta = |sql: &str| -> i64 {
+            conn.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+
+        // Con una inexistente en la selección no se borra ninguna.
+        let err = delete_strategies_registered(&conn, &[a, 999_999]).unwrap_err();
+        assert!(err.contains("ninguna"), "{err}");
+        assert_eq!(cuenta("select count(*) from strategies"), 3);
+
+        // Selección vacía: error legible.
+        assert!(delete_strategies_registered(&conn, &[]).is_err());
+
+        // Duplicados en la selección cuentan una vez.
+        let r = delete_strategies_registered(&conn, &[a, b, a]).unwrap();
+        assert_eq!(r["eliminadas"], 2);
+        assert_eq!(cuenta("select count(*) from strategies"), 1);
+        assert_eq!(cuenta("select count(*) from backtest_runs"), 1);
+        assert_eq!(cuenta("select count(*) from data_files"), 1);
+        let queda: i64 = conn
+            .query_row("select id from strategies", [], |row| row.get(0)).unwrap();
+        assert_eq!(queda, c);
     }
 
     /// El progreso de importación de ticks avisa con bytes y ticks, y

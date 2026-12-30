@@ -15,7 +15,7 @@ const flujo = [
   },
   {
     titulo: '3. Veredicto',
-    texto: 'En la ficha, «Operaciones sobre el gráfico» dibuja las velas con flechas de compra y venta, patrones e indicadores de la regla; al pulsar una flecha ves por qué se ejecutó esa orden, con los valores de cada condición. El veredicto de robustez dice si la estrategia aguanta fuera de los datos con los que se buscó. Sin evidencia nunca hay aprobado: una estrategia sin operaciones o sin tramo de validación no pasa, aunque el beneficio parezca bonito. Si una estrategia ya no te sirve, «Eliminar» en su fila del Banco o en su ficha la borra con sus corridas y veredictos, tras confirmar; tus datos importados y el .mq5 ya guardado fuera no se tocan.',
+    texto: 'En la ficha, «Operaciones sobre el gráfico» dibuja las velas con flechas de compra y venta, patrones e indicadores de la regla; al pulsar una flecha ves por qué se ejecutó esa orden, con los valores de cada condición. El veredicto de robustez dice si la estrategia aguanta fuera de los datos con los que se buscó. Sin evidencia nunca hay aprobado: una estrategia sin operaciones o sin tramo de validación no pasa, aunque el beneficio parezca bonito. Si una estrategia ya no te sirve, «Eliminar» en su fila del Banco o en su ficha la borra con sus corridas y veredictos, tras confirmar; en el Banco también puedes marcar varias con las casillas y eliminarlas de una vez; tus datos importados y el .mq5 ya guardado fuera no se tocan.',
   },
   {
     titulo: '4. Exportar',
@@ -23,7 +23,7 @@ const flujo = [
   },
   {
     titulo: '5. Demo',
-    texto: 'La última prueba es la cuenta Demo: 8 semanas siguiendo varias estrategias distintas para ver si diseñar y seguirlas resulta sencillo en el uso real. Las 50 operaciones por estrategia son evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Nada de esto promete rentabilidad.',
+    texto: 'La última prueba es la cuenta Demo: 8 semanas siguiendo varias estrategias distintas para ver si diseñar y seguirlas resulta sencillo en el uso real. Las 50 operaciones por estrategia son evidencia estadística aparte y no bloquean el cierre de esas 8 semanas. Nada de esto promete rentabilidad. El registro es automático: cada EA escribe sus aperturas, cierres y rechazos en MQL5/Files/SophieQuant/demo_<magic>.csv, y en «Seguimiento demo» importas ese fichero para ver operaciones, beneficio y avisos por estrategia, sin apuntar nada a mano y sin datos de cuenta. Reimportar el mismo fichero cada semana solo añade lo nuevo.',
   },
 ]
 

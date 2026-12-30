@@ -20,6 +20,7 @@ const mainItems = [
   { to: '/bank', label: 'Banco de estrategias', icon: LibraryBig },
   { to: '/data', label: 'Datos', icon: Database },
   { to: '/export', label: 'Exportar a MT5', icon: FileDown },
+  { to: '/demo', label: 'Seguimiento demo', icon: FlaskConical },
   { to: '/docs', label: 'Documentación', icon: BookOpen },
 ]
 
@@ -188,6 +189,7 @@ export function Shell() {
             <Route path="/settings" element={<S23Settings />} />
             <Route path="/analyzer" element={<S24Analyzer />} />
             <Route path="/docs" element={<S26Docs />} />
+            <Route path="/demo" element={<S27Demo />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
           </ErrorBoundary>
@@ -213,6 +215,7 @@ import { S01Dashboard, S02BuildConfig, S03BuildRun, S04Bank, S05Strategy, S06Cha
   S19PortfolioResults, S20Data,
   S21DataManager, S22Export, S23Settings, S24Analyzer, S25IdeasFuturas, DesignPage } from '../pages'
 import { S26Docs } from '../pages/docs'
+import { S27Demo } from '../pages/demo'
 import { EmptyState } from '../components/EmptyState'
 export function NotFound() {
   return (

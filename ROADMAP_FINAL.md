@@ -109,6 +109,10 @@ de decisiones; esta versión no la adopta en silencio.
   hay Demo exploratoria temprana en hitos anteriores. 8 semanas para comprobar si diseñar y seguir varias estrategias distintas resulta sencillo; las 50 operaciones por estrategia quedan como evidencia estadística aparte y no bloquean el cierre de esas 8 semanas.
   Si una estrategia no llega a 50 operaciones, su evidencia estadística
   queda inconclusa y se sigue contando aparte, sin extrapolar.
+  Registro automático (2026-12-30, petición de Jesús: nada manual): el EA
+  exportado escribe aperturas, cierres y rechazos en
+  `MQL5/Files/SophieQuant/demo_<magic>.csv` y «Seguimiento demo» importa
+  ese fichero, deduplicando al reimportar, sin datos de cuenta.
 
 ### Fuera del alcance de 1.0
 

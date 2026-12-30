@@ -213,6 +213,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     // tabla de analisis personalizados (Custom Analysis)
     conn.execute_batch(crate::engine::analysis::SCHEMA)?;
+    // registro demo automático importado desde MT5 (H8)
+    conn.execute_batch(crate::engine::demo::SCHEMA)?;
     Ok(())
 }
 

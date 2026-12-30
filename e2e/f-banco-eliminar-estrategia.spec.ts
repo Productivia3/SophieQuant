@@ -11,7 +11,7 @@ test.describe('Eliminar estrategias del Banco', () => {
     await expect(filas.first()).toBeVisible()
     const antes = await filas.count()
     expect(antes).toBeGreaterThan(1)
-    const nombre = (await filas.first().locator('td').first().textContent()) ?? ''
+    const nombre = (await filas.first().locator('td').nth(1).textContent()) ?? ''
 
     await page.getByRole('button', { name: /^Eliminar / }).first().click()
     // sigue en el Banco: un clic nunca borra, y la confirmación es clara
