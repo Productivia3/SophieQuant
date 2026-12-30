@@ -727,6 +727,10 @@ struct TickBacktestPlan {
     ticks_path: String,
     n_ticks_dataset: i64,
     ticks_source_name: Option<String>,
+    /// Velas previas al periodo de ticks para calentar indicadores, del
+    /// dataset de barras del mismo símbolo y temporalidad si existe.
+    warmup_bars: Vec<Bar>,
+    warmup_source_name: Option<String>,
 }
 
 fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestPlan, String> {
@@ -741,22 +745,58 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or("estrategia no encontrada")?;
-    let dataset: Option<(i64, String, i64, Option<String>)> = db
+    let dataset: Option<(i64, String, i64, Option<String>, Option<i64>)> = db
         .query_row(
-            "select id, file_path, n_ticks, source_name from data_files
+            "select id, file_path, n_ticks, source_name, date_from from data_files
              where symbol_id = ?1 and timeframe = 'tick' and storage_kind = 'mt5_ticks'
                and status = 'ready'",
             q![symbol_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let (data_file_id, ticks_path, n_ticks_dataset, ticks_source_name) = dataset.ok_or_else(|| {
-        format!(
-            "no hay ticks importados para {symbol_name}: impórtalos en Datos con \
-             «Importar ticks MT5» y vuelve a probarlo"
-        )
-    })?;
+    let (data_file_id, ticks_path, n_ticks_dataset, ticks_source_name, ticks_from) =
+        dataset.ok_or_else(|| {
+            format!(
+                "no hay ticks importados para {symbol_name}: impórtalos en Datos con \
+                 «Importar ticks MT5» y vuelve a probarlo"
+            )
+        })?;
+    // Calentamiento (2026-12-30): MT5 calcula indicadores con el historial
+    // anterior al periodo del Tester; sin velas previas, SophieQuant sobre
+    // ticks tardaba semanas en poder operar y la paridad no cuadraba. Se
+    // usan las últimas 1000 velas del dataset de barras del mismo símbolo
+    // y temporalidad que terminan antes de que empiecen los ticks, solo
+    // para indicadores, sin operar en ese tramo.
+    let (warmup_bars, warmup_source_name) = {
+        let fila: Option<(String, Option<String>)> = db
+            .query_row(
+                "select file_path, source_name from data_files
+                 where symbol_id = ?1 and timeframe = ?2 and status = 'ready'
+                   and storage_kind != 'mt5_ticks'
+                 order by n_bars desc limit 1",
+                q![symbol_id, timeframe],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match (fila, ticks_from) {
+            (Some((path, source)), Some(desde)) => {
+                let tf_secs = crate::engine::datastore::tf_minutes(&timeframe)
+                    .map(|m| m as i64 * 60).unwrap_or(0);
+                let mut previas: Vec<Bar> = Qfn::read(std::path::Path::new(&path))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|b| b.time + tf_secs <= desde)
+                    .collect();
+                if previas.len() > 1000 {
+                    previas.drain(..previas.len() - 1000);
+                }
+                if previas.is_empty() { (previas, None) } else { (previas, source) }
+            }
+            _ => (Vec::new(), None),
+        }
+    };
     let cfg = cfg_for_symbol(db, strategy_id);
     let rule = Rule::from_saved(
         logic_json.as_deref(), params_json.as_deref(), template_id,
@@ -772,6 +812,8 @@ fn tick_backtest_plan(db: &Connection, strategy_id: i64) -> Result<TickBacktestP
         ticks_path,
         n_ticks_dataset,
         ticks_source_name,
+        warmup_bars,
+        warmup_source_name,
     })
 }
 
@@ -780,6 +822,7 @@ fn execute_tick_backtest(
 ) -> Result<tick_backtest::TickBacktestOutput, String> {
     let mut engine = TickBacktester::new_rule(&plan.timeframe, &plan.rule, &plan.cfg)?
     .collect_bars(true);
+    engine.warm_up(&plan.warmup_bars);
     ticks::read_tick_store_file(std::path::Path::new(&plan.ticks_path), &mut |tick| {
         engine.push_tick(tick);
     })?;
@@ -791,7 +834,8 @@ fn persist_tick_backtest(
     plan: &TickBacktestPlan,
     resultado: tick_backtest::TickBacktestOutput,
 ) -> Result<serde_json::Value, String> {
-    let comparacion = tick_backtest::compare_with_bars_rule(&resultado, &plan.rule, &plan.cfg);
+    let comparacion = tick_backtest::compare_with_bars_rule_warmup(
+        &resultado, &plan.rule, &plan.cfg, &plan.warmup_bars);
     let m = &resultado.output.metrics;
     db.execute(
         "insert into backtest_runs (strategy_id, data_file_id, engine_cfg,
@@ -859,6 +903,21 @@ fn persist_tick_backtest(
         "tradesTruncadas": total_trades > MAX_TRADES,
         "costes": costes,
         "posicionAbierta": resultado.posicion_abierta,
+        "calentamiento": {
+            "velas": resultado.warmup_bars,
+            "desdeMs": resultado.warmup_from_ms,
+            "hastaMs": resultado.warmup_to_ms,
+            "fuente": plan.warmup_source_name,
+            "aviso": if resultado.warmup_bars > 0 {
+                format!(
+                    "Indicadores calentados con {} velas anteriores al periodo de ticks{}, como hace MT5 con su historial; en ese tramo no se opera.",
+                    resultado.warmup_bars,
+                    plan.warmup_source_name.as_ref()
+                        .map(|f| format!(" (de {f})")).unwrap_or_default())
+            } else {
+                "Sin velas anteriores para calentar indicadores: las primeras velas del periodo pueden no operar hasta que los indicadores tengan historial, mientras MT5 sí usa el suyo. Importa barras del mismo símbolo y temporalidad anteriores a los ticks para comparar en igualdad.".to_string()
+            },
+        },
         "comparacion": comparacion,
     }))
 }
@@ -1014,7 +1073,27 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
         let outcome = genetic::build(&bars, &engine_cfg, &config, &reporter);
 
         // persistir estrategias pasadas
-        let ins_strategy = |th: &Connection, s: &genetic::GenStrat| -> Result<i64, rusqlite::Error> {
+        let ins_strategy = |th: &Connection, s: &genetic::GenStrat|
+            -> Result<(i64, serde_json::Value, String), rusqlite::Error> {
+            let core = ops::StrategyCore::from_rule(
+                0, s.name.clone(), s.rule.clone(), bars.clone());
+            let fingerprint = crate::engine::verdicts::fingerprint(
+                &core, &engine_cfg, Some(data_file_id));
+            let detail = serde_json::json!({
+                "wfe": s.robust.wfe,
+                "mcSurvival": s.robust.mc_survival,
+                "spp": s.robust.spp,
+                "perfil": s.robust.perfil,
+                "score": s.robust.score,
+                "avanzado": s.robust.avanzado,
+                "calificado": s.robust.calificado,
+                "datasetId": data_file_id,
+                "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
+                "candidatosEvaluados": outcome.candidatos_evaluados,
+                "pasaronFiltros": outcome.pasaron_filtros,
+                "diagnostico": outcome.diagnostico,
+                "fingerprint": fingerprint,
+            });
             th.execute(
                 "insert into strategies (name, symbol_id, timeframe, template_id, origin, logic, params,
                    direction, status, robust_score, robust_detail)
@@ -1027,32 +1106,16 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        "rule": s.rule,
                    }).to_string(),
                    s.robust.score,
-                   serde_json::json!({
-                       "wfe": s.robust.wfe,
-                       "mcSurvival": s.robust.mc_survival,
-                       "spp": s.robust.spp,
-                       "perfil": s.robust.perfil,
-                       "score": s.robust.score,
-                       "avanzado": s.robust.avanzado,
-                       "calificado": s.robust.calificado,
-                       "datasetId": data_file_id,
-                       "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
-                       "candidatosEvaluados": outcome.candidatos_evaluados,
-                       "pasaronFiltros": outcome.pasaron_filtros,
-                       "diagnostico": outcome.diagnostico,
-                       "fingerprint": crate::engine::verdicts::fingerprint(
-                           &ops::StrategyCore::from_rule(0, s.name.clone(), s.rule.clone(), bars.clone()),
-                           &engine_cfg, Some(data_file_id)),
-                   }).to_string(),
+                   detail.to_string(),
                    s.rule.direction.as_str()],
             )?;
-            Ok(th.last_insert_rowid())
+            Ok((th.last_insert_rowid(), detail, fingerprint))
         };
 
         let mut passed_n = 0u32;
         for s in &outcome.strategies {
             if reporter.cancelled() { break }
-            match ins_strategy(&conn, s).and_then(|sid| {
+            match ins_strategy(&conn, s).and_then(|(sid, detail, fingerprint)| {
                 conn.execute(
                     "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, build_id,
                        net_profit, gross_profit, profit_factor, win_rate, max_dd, rdd, sharpe,
@@ -1069,7 +1132,20 @@ pub fn start_build(app: AppHandle, state: State<AppState>, config: BuildConfig) 
                        s.result.metrics.total_costs,
                        serde_json::to_string(&s.result.equity).unwrap_or_default(),
                        ops::oos_frac_of(&bars, &s.result.trades)],
-                ).map(|_| sid)
+                ).map(|_| (sid, detail, fingerprint))
+            }).and_then(|(sid, detail, fingerprint)| {
+                // La calificada con robustez estricta deja también sus filas
+                // de veredicto: sin esto el Banco la enseñaba «SIN
+                // EVIDENCIA» pese a haber pasado las puertas (2026-12-30).
+                if s.robust.calificado {
+                    let core = ops::StrategyCore::from_rule(
+                        sid, s.name.clone(), s.rule.clone(), bars.clone());
+                    let holdout = crate::engine::verdicts::holdout_check(&core, &engine_cfg);
+                    let checks = crate::engine::verdicts::from_qualified_detail(&detail, holdout);
+                    persist_verdict_rows(&conn, sid, &checks, Some(&fingerprint), now_ts())
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+                }
+                Ok(sid)
             }) {
                 Ok(_) => {
                     passed_n += 1;
@@ -1767,7 +1843,18 @@ fn load_core(db: &Connection, strategy_id: i64) -> Result<ops::StrategyCore, Str
 // perfil de optimización. Se calculan con el motor real, se guardan en
 // `strategy_verdicts` y se recuperan sin recalcular.
 
-fn verdict_context(db: &Connection, id: i64) -> (Option<String>, Option<String>, bool) {
+struct VerdictContext {
+    fingerprint: Option<String>,
+    aviso: Option<String>,
+    searched_on_is: bool,
+    detail: Option<serde_json::Value>,
+    core: Option<ops::StrategyCore>,
+    cfg: EngineCfg,
+    /// Por qué no hay veredicto vigente, en sencillo, cuando no lo hay.
+    motivo_pendiente: String,
+}
+
+fn verdict_context(db: &Connection, id: i64) -> VerdictContext {
     let cfg = cfg_for_symbol(db, id);
     let robust_detail: Option<String> = db
         .query_row("select robust_detail from strategies where id = ?1", q![id], |r| r.get(0))
@@ -1778,8 +1865,9 @@ fn verdict_context(db: &Connection, id: i64) -> (Option<String>, Option<String>,
             q![id], |r| r.get(0),
         )
         .optional().ok().flatten();
-    let fingerprint = ops::load_strategy(db, id).ok().flatten()
-        .map(|core| crate::engine::verdicts::fingerprint(&core, &cfg, run_dataset_id));
+    let core = ops::load_strategy(db, id).ok().flatten();
+    let fingerprint = core.as_ref()
+        .map(|core| crate::engine::verdicts::fingerprint(core, &cfg, run_dataset_id));
     let detail = robust_detail.as_deref()
         .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
     let searched_on_is = detail.as_ref().map(|detail| {
@@ -1790,7 +1878,7 @@ fn verdict_context(db: &Connection, id: i64) -> (Option<String>, Option<String>,
             && fingerprint.is_some()
             && detail["fingerprint"].as_str() == fingerprint.as_deref()
     }).unwrap_or(false);
-    let aviso = detail.and_then(|detail| {
+    let aviso = detail.as_ref().and_then(|detail| {
         let evaluados = detail["candidatosEvaluados"].as_u64()?;
         if evaluados > 1 {
             Some(format!(
@@ -1798,7 +1886,48 @@ fn verdict_context(db: &Connection, id: i64) -> (Option<String>, Option<String>,
             ))
         } else { None }
     });
-    (fingerprint, aviso, searched_on_is)
+    // Motivo en sencillo de la falta de veredicto (2026-12-30: el Banco
+    // enseñaba «SIN EVIDENCIA» sin decir por qué, también en las guardadas
+    // con robustez estricta).
+    let motivo_pendiente = match &detail {
+        Some(d) if d["calificado"].as_bool() == Some(true)
+            && d["methodVersion"].as_i64() != Some(crate::engine::verdicts::ROBUSTNESS_VERSION) =>
+            format!(
+                "se calificó con un método de robustez antiguo (versión {}); pulsa «Calcular veredictos» para recalcularla con el método actual (versión {})",
+                d["methodVersion"].as_i64().map(|v| v.to_string()).unwrap_or_else(|| "anterior".into()),
+                crate::engine::verdicts::ROBUSTNESS_VERSION),
+        Some(d) if d["calificado"].as_bool() == Some(true) && !searched_on_is =>
+            "cambiaron la regla, los datos o la configuración desde que se calificó con robustez estricta; pulsa «Calcular veredictos» para recalcularla".to_string(),
+        _ =>
+            "se guardó sin superar la robustez estricta; pulsa «Calcular veredictos» para correr las cinco pruebas".to_string(),
+    };
+    VerdictContext {
+        fingerprint, aviso, searched_on_is, detail, core, cfg, motivo_pendiente,
+    }
+}
+
+/// Guarda las cinco filas de veredicto de una estrategia.
+fn persist_verdict_rows(
+    db: &Connection, id: i64, checks: &serde_json::Value,
+    fingerprint: Option<&str>, now: i64,
+) -> Result<(), String> {
+    for key in ["walkForward", "monteCarlo", "spp", "perfil", "holdout"] {
+        let c = &checks[key];
+        db.execute(
+            "insert into strategy_verdicts (strategy_id, check_key, estado, detalle, valor, calculado_en, method_version, fingerprint)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            q![
+                id, key,
+                c["estado"].as_str().unwrap_or("pending"),
+                c["detalle"].as_str().unwrap_or(""),
+                c["valor"].as_f64(),
+                now,
+                crate::engine::verdicts::ROBUSTNESS_VERSION,
+                fingerprint,
+            ],
+        ).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Lee los veredictos ya calculados (cache) para las estrategias pedidas.
@@ -1807,15 +1936,24 @@ fn verdict_context(db: &Connection, id: i64) -> (Option<String>, Option<String>,
 #[tauri::command]
 pub fn get_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>) -> Result<serde_json::Value, String> {
     let db = state.db.lock();
+    get_verdicts_registered(&db, &strategy_ids)
+}
+
+/// Lee los veredictos guardados; si una estrategia se guardó con robustez
+/// estricta pero nadie escribió sus filas (pasaba hasta el 2026-12-30 y el
+/// Banco la enseñaba «SIN EVIDENCIA»), las reconstruye desde el detalle de
+/// la generación, calcula el holdout de verdad y las deja guardadas.
+fn get_verdicts_registered(db: &Connection, strategy_ids: &[i64]) -> Result<serde_json::Value, String> {
     let mut rows: Vec<serde_json::Value> = Vec::new();
-    for id in strategy_ids {
+    for &id in strategy_ids {
         let name: Option<String> = db
             .query_row("select name from strategies where id = ?1", q![id], |r| r.get(0))
             .optional()
             .map_err(|e| e.to_string())?;
-        let (fingerprint, aviso, _) = verdict_context(&db, id);
+        let ctx = verdict_context(db, id);
         let mut checks = serde_json::Map::new();
         let mut calculado_en: Option<i64> = None;
+        let mut faltan = false;
         for key in ["walkForward", "monteCarlo", "spp", "perfil", "holdout"] {
             let row: Option<(String, String, Option<f64>, i64)> = db
                 .query_row(
@@ -1823,7 +1961,7 @@ pub fn get_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>) -> 
                      where strategy_id = ?1 and check_key = ?2 and method_version = ?3
                        and fingerprint = ?4
                      order by id desc limit 1",
-                    q![id, key, crate::engine::verdicts::ROBUSTNESS_VERSION, fingerprint],
+                    q![id, key, crate::engine::verdicts::ROBUSTNESS_VERSION, ctx.fingerprint],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
@@ -1836,20 +1974,32 @@ pub fn get_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>) -> 
                     }));
                 }
                 None => {
+                    faltan = true;
                     checks.insert(key.to_string(), serde_json::json!({
-                        "estado": "pending", "detalle": "sin evidencia suficiente: cambió la regla, los datos o la configuración, o aún no se ha calculado", "valor": serde_json::Value::Null,
+                        "estado": "pending",
+                        "detalle": format!("sin evidencia suficiente: {}", ctx.motivo_pendiente),
+                        "valor": serde_json::Value::Null,
                     }));
                 }
             }
         }
-        let checks = serde_json::Value::Object(checks);
+        let mut checks = serde_json::Value::Object(checks);
+        if faltan && ctx.searched_on_is {
+            if let (Some(detail), Some(core)) = (&ctx.detail, &ctx.core) {
+                let holdout = crate::engine::verdicts::holdout_check(core, &ctx.cfg);
+                checks = crate::engine::verdicts::from_qualified_detail(detail, holdout);
+                let now = now_ts();
+                persist_verdict_rows(db, id, &checks, ctx.fingerprint.as_deref(), now)?;
+                calculado_en = Some(now);
+            }
+        }
         rows.push(serde_json::json!({
             "strategyId": id,
             "nombre": name.unwrap_or_else(|| format!("#{id}")),
             "checks": checks,
             "overall": crate::engine::verdicts::overall(&checks),
             "calculadoEn": calculado_en,
-            "avisoComparaciones": aviso,
+            "avisoComparaciones": ctx.aviso,
         }));
     }
     Ok(serde_json::json!({ "rows": rows }))
@@ -1868,7 +2018,9 @@ pub fn compute_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>)
             .query_row("select name from strategies where id = ?1", q![id], |r| r.get(0))
             .optional()
             .map_err(|e| e.to_string())?;
-        let (fingerprint, aviso, searched_on_is) = verdict_context(db, id);
+        let ctx = verdict_context(db, id);
+        let (fingerprint, aviso, searched_on_is) =
+            (ctx.fingerprint.clone(), ctx.aviso.clone(), ctx.searched_on_is);
         let checks = match ops::load_strategy(db, id) {
             Ok(Some(core)) => crate::engine::verdicts::for_strategy(&core, &cfg, searched_on_is),
             Ok(None) => return Err(format!("estrategia {id} no encontrada")),
@@ -1885,24 +2037,7 @@ pub fn compute_strategy_verdicts(state: State<AppState>, strategy_ids: Vec<i64>)
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        for key in ["walkForward", "monteCarlo", "spp", "perfil", "holdout"] {
-            let c = &checks[key];
-            db.execute(
-                "insert into strategy_verdicts (strategy_id, check_key, estado, detalle, valor, calculado_en, method_version, fingerprint)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                q![
-                    id,
-                    key,
-                    c["estado"].as_str().unwrap_or("pending"),
-                    c["detalle"].as_str().unwrap_or(""),
-                    c["valor"].as_f64(),
-                    now,
-                    crate::engine::verdicts::ROBUSTNESS_VERSION,
-                    fingerprint,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        persist_verdict_rows(db, id, &checks, fingerprint.as_deref(), now)?;
         rows.push(serde_json::json!({
             "strategyId": id,
             "nombre": name.unwrap_or_else(|| format!("#{id}")),
@@ -2995,6 +3130,88 @@ mod tests {
         ).unwrap();
         let bank = list_bank_rows(&conn).unwrap();
         assert_eq!(bank[0]["robustScore"], 95.0);
+    }
+
+    /// Regresión 2026-12-30: las guardadas con robustez estricta salían
+    /// «SIN EVIDENCIA» en el Banco porque la generación no escribía las
+    /// filas de veredicto. Al leerlas se reconstruyen desde el detalle
+    /// calificado, se calcula el holdout y quedan guardadas.
+    #[test]
+    fn veredicto_de_calificada_sin_filas_se_reconstruye_y_se_guarda() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::engine::datastore::init_schema(&conn).unwrap();
+        conn.execute(
+            "insert into symbols (name, asset_class) values ('GBPUSD', 'forex')", [],
+        ).unwrap();
+        let sym = conn.last_insert_rowid();
+        let dir = std::env::temp_dir().join(format!("qf_veredicto_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let qfn = dir.join("gbpusd_h4.qfn");
+        let bars: Vec<Bar> = (0..600).map(|i| {
+            let base = 1.27 + ((i as f64) * 0.01).sin() * 0.01 + i as f64 * 0.00001;
+            Bar { time: 1_700_000_000 + i as i64 * 14_400, open: base,
+                  high: base * 1.001, low: base * 0.999, close: base * 1.0004,
+                  volume: 1000.0 }
+        }).collect();
+        Qfn::write(&qfn, &bars).unwrap();
+        conn.execute(
+            "insert into data_files (symbol_id, timeframe, storage_kind, file_path, status)
+             values (?1, 'h4', 'imported_csv', ?2, 'ready')",
+            q![sym, qfn.to_string_lossy()],
+        ).unwrap();
+        let dataset = conn.last_insert_rowid();
+        let rule = Rule::new(Direction::Long, vec![
+            crate::engine::rule::Condition::PriceVsSma { period: 20 },
+        ]).unwrap();
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, origin, logic, direction)
+             values ('Calificada', ?1, 'h4', 'builder', ?2, 'long')",
+            q![sym, rule.to_json().to_string()],
+        ).unwrap();
+        let sid = conn.last_insert_rowid();
+        conn.execute(
+            "insert into backtest_runs (strategy_id, data_file_id, engine_cfg, mode, status)
+             values (?1, ?2, '{}', 'bars', 'done')",
+            q![sid, dataset],
+        ).unwrap();
+        let core = ops::load_strategy(&conn, sid).unwrap().unwrap();
+        let fingerprint = crate::engine::verdicts::fingerprint(
+            &core, &cfg_for_symbol(&conn, sid), Some(dataset));
+        let detail = serde_json::json!({
+            "calificado": true, "datasetId": dataset,
+            "methodVersion": crate::engine::verdicts::ROBUSTNESS_VERSION,
+            "fingerprint": fingerprint, "wfe": 72.5, "mcSurvival": 98.0,
+            "spp": 100.0, "perfil": 100.0,
+        });
+        conn.execute(
+            "update strategies set robust_detail = ?1 where id = ?2",
+            q![detail.to_string(), sid],
+        ).unwrap();
+
+        let r = get_verdicts_registered(&conn, &[sid]).unwrap();
+        let row = &r["rows"][0];
+        assert_eq!(row["checks"]["walkForward"]["estado"], "pass", "{row}");
+        assert_eq!(row["checks"]["monteCarlo"]["estado"], "pass");
+        assert!(row["checks"]["walkForward"]["detalle"].as_str().unwrap()
+            .contains("robustez estricta"));
+        let n: i64 = conn.query_row(
+            "select count(*) from strategy_verdicts where strategy_id = ?1",
+            q![sid], |r| r.get(0)).unwrap();
+        assert_eq!(n, 5, "las filas quedan guardadas para la próxima lectura");
+
+        // Sin calificar: pendiente con el motivo en sencillo, nunca PASS.
+        conn.execute(
+            "insert into strategies (name, symbol_id, timeframe, origin, logic, direction)
+             values ('Sin calificar', ?1, 'h4', 'builder', ?2, 'long')",
+            q![sym, rule.to_json().to_string()],
+        ).unwrap();
+        let sid2 = conn.last_insert_rowid();
+        let r = get_verdicts_registered(&conn, &[sid2]).unwrap();
+        let row = &r["rows"][0];
+        assert_eq!(row["overall"], "pending");
+        assert!(row["checks"]["walkForward"]["detalle"].as_str().unwrap()
+            .contains("sin superar la robustez estricta"), "{row}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

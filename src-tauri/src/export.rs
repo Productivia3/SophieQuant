@@ -158,6 +158,8 @@ pub fn verification_rule(name: &str, rule: &Rule, cfg: &EngineCfg, ctx: &ExportC
             ctx.timeframe.to_uppercase(),
         ),
         "En Strategy Tester usa ticks reales (cada tick basado en ticks reales), el mismo periodo y el mismo balance inicial que el backtest.".to_string(),
+        "Para comparar con «Probar sobre ticks» pon Retrasos a 0 ms (sin retraso): con 500 ms MT5 ejecuta medio segundo tarde y los precios ya no son los mismos.".to_string(),
+        "Lee bien el informe: «posiciones largas/cortas» de MT5 puede contar tratos de compra y venta, incluidos los cierres de una estrategia que solo compra; compáralo con las operaciones de SophieQuant contando aperturas, no tratos.".to_string(),
         "Al terminar, guarda el informe del tester anonimizado (sin numero de cuenta) junto con broker, zona horaria del servidor y especificacion del simbolo.".to_string(),
         "Comprueba el spread real del broker ahora y comparalo con el supuesto: si difiere mucho, el resultado cambiara.".to_string(),
         "Comprueba si tu broker cobra comision por lote: si la cobra, ajustala en el input del EA antes de comparar.".to_string(),
@@ -339,6 +341,7 @@ int hAtr = INVALID_HANDLE;
 {handles}
 datetime ultimaVela = 0;
 bool cierrePendiente = false;
+double distanciaTrailing = 0.0; // fijada al abrir, como en el motor de SophieQuant
 
 double Valor(int handle, int buffer, int shift)
 {{
@@ -473,7 +476,6 @@ double DistanciaMinimaStop()
 
 void OnTick()
 {{
-   if (iBars(_Symbol, PERIOD_CURRENT) < 450) return;
    double atrCur = Valor(hAtr, 0, 1);
    if (atrCur == EMPTY_VALUE || atrCur <= 0.0) return;
    double sl = InpSlAtr * atrCur;
@@ -637,13 +639,14 @@ fn condition_mql5(i: usize, cond: &Condition, dir: Direction) -> (String, String
             format!(
                 "   double c{n}a1 = Valor(hC{n}a, 0, 1); double c{n}a2 = Valor(hC{n}a, 0, 2);\n\
                  \x20  double c{n}media1 = 0.0; double c{n}media2 = 0.0;\n\
-                 \x20  for (int k = 1; k <= (int){}; k++) c{n}media1 += Valor(hC{n}a, 0, k);\n\
-                 \x20  for (int k = 2; k <= (int){} + 1; k++) c{n}media2 += Valor(hC{n}a, 0, k);\n\
+                 \x20  bool c{n}ok1 = (c{n}a1 != EMPTY_VALUE); bool c{n}ok2 = (c{n}a2 != EMPTY_VALUE);\n\
+                 \x20  for (int k = 1; k <= (int){}; k++) {{ double v = Valor(hC{n}a, 0, k); if (v == EMPTY_VALUE) c{n}ok1 = false; else c{n}media1 += v; }}\n\
+                 \x20  for (int k = 2; k <= (int){} + 1; k++) {{ double v = Valor(hC{n}a, 0, k); if (v == EMPTY_VALUE) c{n}ok2 = false; else c{n}media2 += v; }}\n\
                  \x20  c{n}media1 /= {}; c{n}media2 /= {};\n\
-                 \x20  bool activaL{n} = (c{n}a1 != EMPTY_VALUE && c{n}a1 > c{n}media1);\n\
+                 \x20  bool activaL{n} = (c{n}ok1 && c{n}a1 > c{n}media1);\n\
                  \x20  bool activaS{n} = activaL{n};\n\
-                 \x20  bool entradaL{n} = (c{n}a2 <= c{n}media2 && activaL{n});\n\
-                 \x20  bool salidaL{n} = (c{n}a2 >= c{n}media2 && c{n}a1 < c{n}media1);\n",
+                 \x20  bool entradaL{n} = (c{n}ok2 && c{n}a2 <= c{n}media2 && activaL{n});\n\
+                 \x20  bool salidaL{n} = (c{n}ok1 && c{n}ok2 && c{n}a2 >= c{n}media2 && c{n}a1 < c{n}media1);\n",
                 p(1), p(1), p(1), p(1)
             ),
         ),
@@ -800,9 +803,10 @@ fn mql5_execution(dir: Direction) -> String {
          double lotes = CalcularLotes(distSl);
          if (lotes > 0.0)
          {
-            trade.Buy(lotes, _Symbol, 0.0,
+            if (trade.Buy(lotes, _Symbol, 0.0,
                       NormalizePrice(ask - distSl),
-                      (distTp > 0.0) ? NormalizePrice(ask + distTp) : 0.0);
+                      (distTp > 0.0) ? NormalizePrice(ask + distTp) : 0.0))
+               distanciaTrailing = InpTrailAtr * atrCur;
             ComprobarResultado("Apertura de compra");
          }
       }
@@ -825,9 +829,10 @@ fn mql5_execution(dir: Direction) -> String {
          double lotes = CalcularLotes(distSl);
          if (lotes > 0.0)
          {
-            trade.Sell(lotes, _Symbol, 0.0,
+            if (trade.Sell(lotes, _Symbol, 0.0,
                        NormalizePrice(bid + distSl),
-                       (distTp > 0.0) ? NormalizePrice(bid - distTp) : 0.0);
+                       (distTp > 0.0) ? NormalizePrice(bid - distTp) : 0.0))
+               distanciaTrailing = InpTrailAtr * atrCur;
             ComprobarResultado("Apertura de venta");
          }
       }
@@ -837,7 +842,8 @@ fn mql5_execution(dir: Direction) -> String {
         Direction::Long => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelectByTicket(ticket))
    {
       double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double nuevoSl = NormalizePrice(bid - InpTrailAtr * atrCur);
+      double distTrail = (distanciaTrailing > 0.0) ? distanciaTrailing : InpTrailAtr * atrCur;
+      double nuevoSl = NormalizePrice(bid - distTrail);
       double slActual = PositionGetDouble(POSITION_SL);
       // no acercar el stop mas de lo que el broker permite
       if (nuevoSl > slActual && bid - nuevoSl >= DistanciaMinimaStop())
@@ -849,7 +855,8 @@ fn mql5_execution(dir: Direction) -> String {
         Direction::Short => r#"   if (inPos && InpTrailAtr > 0.0 && PositionSelectByTicket(ticket))
    {
       double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      double nuevoSl = NormalizePrice(ask + InpTrailAtr * atrCur);
+      double distTrail = (distanciaTrailing > 0.0) ? distanciaTrailing : InpTrailAtr * atrCur;
+      double nuevoSl = NormalizePrice(ask + distTrail);
       double slActual = PositionGetDouble(POSITION_SL);
       if ((slActual == 0.0 || nuevoSl < slActual)
           && nuevoSl - ask >= DistanciaMinimaStop())
@@ -1019,6 +1026,44 @@ mod tests {
         assert_eq!(v["direccion"], "short");
         assert!(v.to_string().contains("stop encima de la entrada"));
     }
+    /// Contrato motor/EA de la estrategia del contraste de paridad del
+    /// 2026-12-30 (Volatilidad ATR 12/52 + Harami alcista, compra): misma
+    /// media del ATR incluyendo la vela cerrada actual, mismo Harami sobre
+    /// velas cerradas, salida por Harami bajista o ATR bajo su media,
+    /// trailing fijado al abrir y sin guarda arbitraria de 450 velas.
+    #[test]
+    fn paridad_atr_harami_motor_y_ea_dic_en_lo_mismo() {
+        use crate::engine::rule::Pattern;
+        let regla = Rule::new(Direction::Long, vec![
+            Condition::AtrVolatility { period: 12, lookback: 52 },
+            Condition::Pattern { pattern: Pattern::BullishHarami },
+        ]).unwrap();
+        let code = strategy_code_rule(
+            Platform::Mql5, "ATR Harami", &regla, &EngineCfg::default(), &ctx(9)).unwrap();
+        // media del ATR: shifts 1..=52 (incluye la última cerrada), como el
+        // SmaState del motor; la anterior, shifts 2..=53
+        assert!(code.contains("for (int k = 1; k <= (int)InpC1P2; k++)"), "{code}");
+        assert!(code.contains("for (int k = 2; k <= (int)InpC1P2 + 1; k++)"));
+        assert!(code.contains("EMPTY_VALUE) c1ok1 = false"),
+            "sin historial no se suma EMPTY_VALUE a la media");
+        // Harami alcista entra y el bajista sale, sobre velas cerradas
+        assert!(code.contains("bool PatronHaramiAlcista()"));
+        assert!(code.contains("bool PatronHaramiBajista()"));
+        assert!(code.contains("iOpen(_Symbol, PERIOD_CURRENT, 2)"));
+        assert!(code.contains("bool salida2 = salidaL2;"));
+        // solo compra: las ventas del informe son cierres, no posiciones
+        assert!(code.contains("trade.Buy(") && !code.contains("trade.Sell("));
+        // divergencias corregidas el 2026-12-30
+        assert!(!code.contains("iBars(_Symbol, PERIOD_CURRENT) < 450"));
+        assert!(code.contains("distanciaTrailing = InpTrailAtr * atrCur;"));
+        assert!(code.contains("double distTrail = (distanciaTrailing > 0.0)"));
+        // checklist de comparación con el Tester
+        let v = verification_rule("ATR Harami", &regla, &EngineCfg::default(), &ctx(9));
+        let checklist = v["checklist"].to_string();
+        assert!(checklist.contains("Retrasos a 0 ms"), "{checklist}");
+        assert!(checklist.contains("incluidos los cierres"), "{checklist}");
+    }
+
     fn ctx(id: i64) -> ExportContext {
         ExportContext { strategy_id: Some(id), symbol: "GBPUSD".into(), timeframe: "h1".into() }
     }

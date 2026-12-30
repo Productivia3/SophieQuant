@@ -77,6 +77,11 @@ pub struct TickBacktestOutput {
     pub date_from_ms: i64,
     pub date_to_ms: i64,
     pub posicion_abierta: Option<PosicionAbierta>,
+    /// Velas previas usadas solo para calentar indicadores (sin operar),
+    /// como el historial que MT5 ya tiene antes del periodo del Tester.
+    pub warmup_bars: usize,
+    pub warmup_from_ms: i64,
+    pub warmup_to_ms: i64,
     /// Velas cerradas agregadas desde los ticks (solo si se pidieron, para
     /// la comparación con barras). No se serializan: pueden ser muchas.
     #[serde(skip)]
@@ -122,6 +127,15 @@ pub struct TickBacktester {
     n_bars: i64,
     date_from_ms: i64,
     date_to_ms: i64,
+    warmup_bars: usize,
+    warmup_from_ms: i64,
+    warmup_to_ms: i64,
+    /// Señal de la última vela de calentamiento: en MT5 el primer tick del
+    /// Tester evalúa la última vela cerrada anterior al periodo, así que
+    /// esa señal puede ejecutarse en el primer tick si el calentamiento
+    /// llega hasta justo antes de los ticks (hueco de fin de semana o
+    /// festivo, no un dataset que termina meses antes).
+    warmup_pending: Option<(Signal, f64, i64)>,
 }
 
 impl TickBacktester {
@@ -149,6 +163,10 @@ impl TickBacktester {
             n_bars: 0,
             date_from_ms: 0,
             date_to_ms: 0,
+            warmup_bars: 0,
+            warmup_from_ms: 0,
+            warmup_to_ms: 0,
+            warmup_pending: None,
         })
     }
 
@@ -188,6 +206,10 @@ impl TickBacktester {
             n_bars: 0,
             date_from_ms: 0,
             date_to_ms: 0,
+            warmup_bars: 0,
+            warmup_from_ms: 0,
+            warmup_to_ms: 0,
+            warmup_pending: None,
         })
     }
 
@@ -195,6 +217,27 @@ impl TickBacktester {
     pub fn collect_bars(mut self, collect: bool) -> Self {
         self.collect_bars = collect;
         self
+    }
+
+    /// Calienta los indicadores con velas anteriores al periodo de ticks
+    /// sin operar en ese tramo (2026-12-30: sin esto, ATR 12 + media 52 en
+    /// H4 tardaba unas dos semanas en poder operar y MT5, que usa su
+    /// historial previo, operaba desde enero; la paridad no cuadraba).
+    pub fn warm_up(&mut self, bars: &[Bar]) {
+        let Some(engine) = self.signals.as_mut() else { return };
+        for bar in bars {
+            let (signal, atr) = engine.push(bar);
+            if self.warmup_bars == 0 {
+                self.warmup_from_ms = bar.time * 1000;
+            }
+            self.warmup_bars += 1;
+            self.warmup_to_ms = bar.time * 1000 + self.aggregator.bucket_ms();
+            self.warmup_pending = if signal != Signal::None {
+                Some((signal, atr, self.warmup_to_ms))
+            } else {
+                None
+            };
+        }
     }
 
     /// Encola una señal como si la hubiera dado la vela que acaba de
@@ -222,6 +265,15 @@ impl TickBacktester {
     pub fn push_tick(&mut self, tick: &Tick) {
         if self.n_ticks == 0 {
             self.date_from_ms = tick.time_ms;
+            if let Some((signal, atr, fin_calentamiento)) = self.warmup_pending.take() {
+                // Solo si el calentamiento llega hasta justo antes de los
+                // ticks: un hueco de más de 4 días (fin de semana largo o
+                // festivo) ya no es la vela anterior que vería MT5.
+                if tick.time_ms >= fin_calentamiento
+                    && tick.time_ms - fin_calentamiento <= 4 * 86_400_000 {
+                    self.pending = Some((signal, atr));
+                }
+            }
         }
         self.n_ticks += 1;
         self.date_to_ms = tick.time_ms;
@@ -447,6 +499,9 @@ impl TickBacktester {
             date_from_ms: self.date_from_ms,
             date_to_ms: self.date_to_ms,
             posicion_abierta,
+            warmup_bars: self.warmup_bars,
+            warmup_from_ms: self.warmup_from_ms,
+            warmup_to_ms: self.warmup_to_ms,
             bars: self.bars,
         }
     }
@@ -544,9 +599,9 @@ pub fn compare_bars_ticks(
         "En velas: {} operaciones y {:.2} de beneficio neto (drawdown máximo {:.1} %). \
          Sobre ticks: {} operaciones y {:.2} (drawdown máximo {:.1} %). \
          La diferencia es de {:+.2} en beneficio y {:+} operaciones. \
-         Ten en cuenta que no solo cambia la ejecución (bid/ask reales, stops tras el hueco): \
-         en velas la señal se ejecuta en la apertura de su propia vela y sobre ticks en el \
-         primer tick tras cerrar la vela, como haría el EA en MT5.",
+         En ambas la señal de la vela cerrada se ejecuta al abrir la siguiente; \
+         lo que cambia es la ejecución: sobre ticks manda el bid/ask real y el stop \
+         se ejecuta tras el hueco si lo hay, como haría el EA en MT5.",
         b.n_trades, b.net_profit, b.max_dd,
         t.n_trades, t.net_profit, t.max_dd,
         diferencia_neto, diferencia_operaciones,
@@ -560,14 +615,25 @@ pub fn compare_bars_ticks(
     }
 }
 
-/// Comparación completa para una regla común.
-pub fn compare_with_bars_rule(
+/// Comparación completa para una regla común, con el mismo calentamiento
+/// que la corrida sobre ticks: las velas previas calientan indicadores pero
+/// sus operaciones no cuentan, porque quedan fuera del periodo comparado.
+pub fn compare_with_bars_rule_warmup(
     tick_output: &TickBacktestOutput,
     rule: &Rule,
     cfg: &EngineCfg,
+    warmup: &[Bar],
 ) -> ComparacionBarrasTicks {
-    let barras = backtest::run_rule(&tick_output.bars, rule, cfg)
-        .unwrap_or_default();
+    let mut todas: Vec<Bar> = warmup.to_vec();
+    todas.extend(tick_output.bars.iter().copied());
+    let mut barras = backtest::run_rule(&todas, rule, cfg).unwrap_or_default();
+    if !warmup.is_empty() {
+        let desde = tick_output.date_from_ms / 1000;
+        barras.trades.retain(|t| t.open_time >= desde);
+        let completa = metrics::equity_series(
+            &barras.trades, cfg.initial_balance, usize::MAX);
+        barras.metrics = metrics::compute(&barras.trades, &completa, cfg.initial_balance);
+    }
     compare_bars_ticks(&barras, &tick_output.output)
 }
 
@@ -601,6 +667,44 @@ mod tests {
             ask_changed: true,
             flags: Some(6),
         }
+    }
+
+    /// Calentamiento (2026-12-30): con velas previas los indicadores ya
+    /// tienen historial al empezar los ticks, como en MT5; sin ellas la
+    /// misma señal temprana no puede darse. En el tramo de calentamiento
+    /// no se opera.
+    #[test]
+    fn calentamiento_con_velas_previas_permite_operar_al_empezar_los_ticks() {
+        use crate::engine::rule::Condition;
+        let rule = Rule::new(Direction::Long, vec![
+            Condition::PriceVsSma { period: 20 },
+        ]).unwrap();
+        // 30 velas h1 planas y la última cruza por encima de la SMA 20
+        let t0 = T0 / 1000;
+        let warmup: Vec<Bar> = (0..31).map(|i| {
+            let c: f64 = if i == 30 { 1.1050 } else { 1.1000 };
+            Bar { time: t0 - (31 - i) * 3600, open: 1.1000, high: c.max(1.1000),
+                  low: 1.0998, close: c, volume: 100.0 }
+        }).collect();
+        let mut e = TickBacktester::new_rule("h1", &rule, &cfg_h4()).unwrap();
+        e.warm_up(&warmup);
+        // primer tick al abrir la vela siguiente; luego cae y toca el stop
+        e.push_tick(&tick(10, 1.1050, 1.1052));
+        e.push_tick(&tick(20, 1.0900, 1.0902));
+        let out = e.finish();
+        assert_eq!(out.warmup_bars, 31);
+        assert_eq!(out.output.trades.len(), 1,
+            "la señal de la última vela de calentamiento entra en el primer tick");
+        assert!(out.output.trades[0].open_time_ms >= T0);
+
+        // Sin calentamiento, los mismos ticks no dan ninguna operación:
+        // la SMA 20 aún no tiene historial.
+        let mut e = TickBacktester::new_rule("h1", &rule, &cfg_h4()).unwrap();
+        e.push_tick(&tick(10, 1.1050, 1.1052));
+        e.push_tick(&tick(20, 1.0900, 1.0902));
+        let out = e.finish();
+        assert_eq!(out.warmup_bars, 0);
+        assert_eq!(out.output.trades.len(), 0);
     }
 
     #[test]

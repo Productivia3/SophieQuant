@@ -229,22 +229,60 @@ pub fn for_strategy(core: &StrategyCore, cfg: &EngineCfg, searched_on_is: bool) 
     let holdout = if !searched_on_is {
         pending("sin evidencia suficiente: el holdout solo vale si la búsqueda no lo leyó; ejecuta el Constructor con robustez estricta")
     } else {
-        let m = ops::segment_metrics(&core.bars, &rule, cfg, validation_end, core.bars.len());
-        let gate = segment_gate("holdout final", &m, MIN_HOLDOUT_TRADES, core.bars.len() - validation_end);
-        let mut gate = gate;
-        if let Some(detalle) = gate["detalle"].as_str() {
-            gate["detalle"] = json!(format!(
-                "{detalle}. Este tramo no se usó para buscar; si lo usas para elegir entre muchas estrategias, deja de ser intocable"
-            ));
-        }
-        gate
+        holdout_check(core, cfg)
     };
+    let _ = validation_end;
 
     json!({
         "walkForward": walk_forward,
         "monteCarlo": monte_carlo,
         "spp": spp,
         "perfil": perfil,
+        "holdout": holdout,
+    })
+}
+
+/// Puerta del holdout final, calculable sin repetir las demás pruebas:
+/// la generación estricta ya evaluó walk-forward, Monte Carlo, SPP y
+/// perfil, pero el holdout no era puerta de calificación y hay que leerlo
+/// para el veredicto completo.
+pub fn holdout_check(core: &StrategyCore, cfg: &EngineCfg) -> Value {
+    let rule = core.effective_rule(cfg);
+    let (_train_end, validation_end) = ops::segment_bounds(core.bars.len());
+    let m = ops::segment_metrics(&core.bars, &rule, cfg, validation_end, core.bars.len());
+    let mut gate = segment_gate(
+        "holdout final", &m, MIN_HOLDOUT_TRADES, core.bars.len() - validation_end);
+    if let Some(detalle) = gate["detalle"].as_str() {
+        gate["detalle"] = json!(format!(
+            "{detalle}. Este tramo no se usó para buscar; si lo usas para elegir entre muchas estrategias, deja de ser intocable"
+        ));
+    }
+    gate
+}
+
+/// Veredicto de una estrategia guardada con robustez estricta, reconstruido
+/// desde el detalle que la generación ya guardó (2026-12-30: las guardadas
+/// salían «SIN EVIDENCIA» en el Banco porque nadie escribió las filas de
+/// veredicto). Solo vale si el llamante comprobó antes que el detalle es
+/// del método vigente y que la huella coincide con regla, datos y
+/// configuración actuales: «calificado» solo es true si las cuatro puertas
+/// de la generación pasaron, así que no es un PASS inventado. El holdout
+/// se calcula de verdad y puede bajar el veredicto global.
+pub fn from_qualified_detail(detail: &Value, holdout: Value) -> Value {
+    let num = |k: &str| detail[k].as_f64().filter(|v| v.is_finite());
+    json!({
+        "walkForward": check("pass", format!(
+            "superó la puerta al generarse con robustez estricta (método versión {ROBUSTNESS_VERSION}): WFE {:.1} % (umbral {WFE_PASS:.0} %) y validación rentable",
+            num("wfe").unwrap_or(0.0)), num("wfe")),
+        "monteCarlo": check("pass", format!(
+            "superó las {}/{} pruebas Monte Carlo al generarse con robustez estricta (supervivencia {:.0} %)",
+            MC_TESTS.len(), MC_TESTS.len(), num("mcSurvival").unwrap_or(0.0)), num("mcSurvival")),
+        "spp": check("pass",
+            "al mover los parámetros ±10 % la ventaja aguantó al generarse con robustez estricta".to_string(),
+            num("spp")),
+        "perfil": check("pass",
+            "sin picos puntuales y con mayoría de parámetros en meseta al generarse con robustez estricta".to_string(),
+            num("perfil")),
         "holdout": holdout,
     })
 }
@@ -320,6 +358,28 @@ mod tests {
             "holdout": {"estado": "pass"},
         });
         assert_eq!(overall(&todo_pass), "pass");
+    }
+
+    #[test]
+    fn veredicto_desde_detalle_calificado_no_inventa_el_holdout() {
+        // Regresión 2026-12-30: guardada con robustez estricta, el Banco la
+        // enseñaba «SIN EVIDENCIA». El detalle calificado acredita las
+        // cuatro puertas de la generación; el holdout manda de verdad.
+        let detail = json!({
+            "calificado": true, "wfe": 72.5, "mcSurvival": 98.0,
+            "spp": 100.0, "perfil": 100.0, "methodVersion": ROBUSTNESS_VERSION,
+        });
+        let holdout_ok = check("pass", "holdout final: 25 operaciones".into(), Some(1.4));
+        let v = from_qualified_detail(&detail, holdout_ok);
+        assert_eq!(overall(&v), "pass");
+        assert!(v["walkForward"]["detalle"].as_str().unwrap().contains("72.5")
+            || v["walkForward"]["detalle"].as_str().unwrap().contains("72,5"));
+        let holdout_malo = check("fail", "holdout final: pierde".into(), Some(0.8));
+        let v = from_qualified_detail(&detail, holdout_malo);
+        assert_eq!(overall(&v), "fail", "el holdout real baja el veredicto");
+        let holdout_poco = pending("sin evidencia suficiente en holdout final");
+        let v = from_qualified_detail(&detail, holdout_poco);
+        assert_eq!(overall(&v), "pending", "sin evidencia nunca es PASS");
     }
 
     #[test]

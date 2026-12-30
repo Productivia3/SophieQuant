@@ -1080,6 +1080,9 @@ export function S05Strategy() {
                     <span>Queda una posición abierta al final de los ticks, sin contar como operación.</span>
                   )}
                 </div>
+                {tickResult.calentamiento?.aviso && (
+                  <p className="text-xs text-muted">{tickResult.calentamiento.aviso}</p>
+                )}
                 <p className="text-xs text-muted">{tickResult.comparacion.texto}</p>
               </div>
             )}

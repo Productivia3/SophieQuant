@@ -218,8 +218,12 @@ sintéticos; esas comprobaciones requieren la aplicación de escritorio.
 El **Banco de estrategias** reúne las estrategias que superaron los filtros.
 La columna **Construida** muestra la fecha de cada estrategia y ordena por
 antigüedad (primer clic, más antiguas primero; segundo clic, al revés, como
-el resto de columnas). Pulsa **Calcular veredictos** para ejecutar las
-comprobaciones disponibles y selecciona una fila para abrir su ficha.
+el resto de columnas). Las guardadas con robustez estricta muestran su
+veredicto real (las cuatro puertas de la generación más el holdout leído al
+guardarlas); si una pone «SIN EVIDENCIA», en su ficha el detalle dice por qué
+—se guardó sin robustez estricta, el método cambió o cambiaron regla, datos
+o configuración— y **Calcular veredictos** corre las cinco pruebas de nuevo.
+Selecciona una fila para abrir su ficha.
 
 Cada estrategia tiene un botón **Eliminar** en su fila, y también en su
 ficha. Pide confirmación en el sitio antes de borrar: se eliminan la
@@ -260,8 +264,11 @@ marcados con su nombre y los indicadores de precio de la propia regla
 dibujados encima. Pulsa una flecha para ver la explicación de esa orden:
 cada condición con el valor del indicador en la vela de señal, cuál dio la
 señal, el stop, el objetivo y el resultado. Con **Anterior/Siguiente**
-recorres las operaciones, **Acercar** amplía la zona de la orden y **Ver
-todo** vuelve al periodo completo. La zona sombreada es validación +
+recorres las operaciones. El zoom tiene varios grados (**Todo, Mitad,
+Cuarto, Octavo y Detalle**) con **+ Acercar** y **− Alejar**; al acercar
+puedes desplazar el gráfico horizontalmente con la barra **Desplazar** o
+arrastrándolo, y el nombre del patrón se lee más grande. **Ver todo** vuelve
+al periodo completo. La zona sombreada es validación +
 holdout, que no se usó para elegir parámetros. Debajo sigue la curva de
 capital (**equity**).
 La zona **fuera de muestra** (OOS) representa datos que el motor reserva para
@@ -412,9 +419,21 @@ en esta versión; no lo uses como importador general de datos de mercado.
    Como alternativa discreta queda **Copiar código**, por si prefieres
    guardarlo a mano.
 7. Abre MetaTrader 5 y su MetaEditor, compila el archivo y pruébalo con el
-   probador de estrategias.
-8. Compara las operaciones y resultados con el backtest. Si no coinciden,
-   detente e investiga la diferencia. Prueba después en demo.
+   probador de estrategias: ticks reales, mismo periodo y balance, y
+   **Retrasos a 0 ms** para comparar con «Probar sobre ticks» (con 500 ms
+   MT5 ejecuta medio segundo tarde y los precios ya no son los mismos).
+8. Compara las operaciones y resultados con el backtest. Ojo al leer el
+   informe: «posiciones largas/cortas» de MT5 puede contar tratos de compra
+   y venta, incluidos los cierres de una estrategia que solo compra; cuenta
+   aperturas, no tratos. Si no coinciden, detente e investiga la
+   diferencia. Prueba después en demo.
+
+«Probar sobre ticks» calienta los indicadores con las velas anteriores al
+periodo de ticks del dataset de barras del mismo símbolo y temporalidad, sin
+operar en ese tramo, como MT5 usa su historial previo al periodo del
+Tester. El resultado dice cuántas velas de calentamiento usó; si no hay
+velas anteriores, avisa de que las primeras velas pueden no operar mientras
+MT5 sí puede.
 
 SophieQuant guarda el archivo donde tú le digas; no lo instala en MetaTrader
 ni lo activa en tu cuenta.

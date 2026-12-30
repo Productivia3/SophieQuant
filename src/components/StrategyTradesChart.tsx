@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ChartSeries, ChartTrade } from '../lib/api'
 import { Button } from './Button'
 import { HelpTip } from './HelpTip'
@@ -32,20 +32,40 @@ function dinero(v?: number | null): string {
  * muchas), flechas de compra/venta clicables, patrones e indicadores de
  * la regla, y explicación de la orden seleccionada en sencillo.
  */
+// Grados de zoom: fracción del periodo visible. Jesús pidió varios grados
+// y desplazamiento horizontal en vez de un único botón de acercar
+// (2026-12-30): con años de velas, un solo acercamiento no dejaba ver el
+// patrón ni recorrer el gráfico.
+const NIVELES_ZOOM = [1, 1 / 2, 1 / 4, 1 / 8, 1 / 16]
+const ETIQUETAS_ZOOM = ['Todo', 'Mitad', 'Cuarto', 'Octavo', 'Detalle']
+
 export function StrategyTradesChart({ series }: { series: ChartSeries }) {
   const trades = series.trades ?? []
   const [sel, setSel] = useState(0)
-  const [zoom, setZoom] = useState(false)
+  const [nivel, setNivel] = useState(0)
+  const [desde, setDesde] = useState(0)
   const [overlayOn, setOverlayOn] = useState<Record<string, boolean>>({})
+  const arrastre = useRef<{ x: number; desde: number; activo: boolean } | null>(null)
   const trade: ChartTrade | undefined = trades[Math.min(sel, Math.max(trades.length - 1, 0))]
 
-  const ventana = useMemo(() => {
-    const n = series.candles.length
-    if (!zoom || !trade || n <= 140) return { desde: 0, hasta: n }
-    const centro = trade.entryIdx ?? trade.idx
-    const desde = Math.max(0, Math.min(centro - 55, n - 120))
-    return { desde, hasta: Math.min(n, desde + 120) }
-  }, [series.candles.length, trade, zoom])
+  const n = series.candles.length
+  const anchoVentana = Math.max(30, Math.min(n, Math.round(n * NIVELES_ZOOM[nivel])))
+  const maxDesde = Math.max(0, n - anchoVentana)
+  const desdeClamp = Math.max(0, Math.min(desde, maxDesde))
+  const ventana = { desde: desdeClamp, hasta: Math.min(n, desdeClamp + anchoVentana) }
+
+  function centrarEn(idx: number, ancho: number) {
+    setDesde(Math.max(0, Math.min(idx - Math.floor(ancho / 2), Math.max(0, n - ancho))))
+  }
+  function cambiarNivel(nuevo: number) {
+    const nivelClamp = Math.max(0, Math.min(NIVELES_ZOOM.length - 1, nuevo))
+    const ancho = Math.max(30, Math.min(n, Math.round(n * NIVELES_ZOOM[nivelClamp])))
+    setNivel(nivelClamp)
+    // al acercar, la orden seleccionada queda en el centro; al alejar a
+    // «Todo» se vuelve al periodo completo
+    if (nivelClamp === 0) setDesde(0)
+    else if (trade) centrarEn(trade.entryIdx ?? trade.idx, ancho)
+  }
 
   if (series.candles.length === 0) {
     return (
@@ -71,9 +91,12 @@ export function StrategyTradesChart({ series }: { series: ChartSeries }) {
     ? Math.round((1 - series.oosFrom) * (series.candles.length - 1)) : null
   const enVentana = (idx: number) => idx >= ventana.desde && idx < ventana.hasta
 
-  function elegir(i: number, acercar = false) {
+  function elegir(i: number) {
     setSel(i)
-    if (acercar) setZoom(true)
+    // con zoom, Anterior/Siguiente y pulsar una flecha centran la ventana
+    // en esa orden para no perderla de vista
+    const t = trades[i]
+    if (t && nivel > 0) centrarEn(t.entryIdx ?? t.idx, anchoVentana)
   }
 
   return (
@@ -101,8 +124,50 @@ export function StrategyTradesChart({ series }: { series: ChartSeries }) {
         </span>
       </div>
 
-      <svg viewBox={`0 0 ${w} ${h}`} className="h-[340px] w-full" role="group"
-        aria-label="Gráfico de velas con las operaciones de la estrategia">
+      <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+        <span>Zoom: <b className="text-text">{ETIQUETAS_ZOOM[nivel]}</b></span>
+        <Button variant="secondary" size="sm" disabled={nivel <= 0}
+          aria-label="Alejar el gráfico" onClick={() => cambiarNivel(nivel - 1)}>− Alejar</Button>
+        <Button variant="secondary" size="sm" disabled={nivel >= NIVELES_ZOOM.length - 1}
+          aria-label="Acercar el gráfico" onClick={() => cambiarNivel(nivel + 1)}>+ Acercar</Button>
+        <Button variant="ghost" size="sm" disabled={nivel === 0}
+          onClick={() => cambiarNivel(0)}>Ver todo</Button>
+        {nivel > 0 && (
+          <>
+            <label className="flex items-center gap-2">
+              Desplazar
+              <input type="range" min={0} max={maxDesde} value={desdeClamp}
+                aria-label="Desplazar el gráfico horizontalmente"
+                onChange={e => setDesde(Number(e.target.value))} />
+            </label>
+            <span>o arrastra el gráfico a izquierda y derecha</span>
+          </>
+        )}
+      </div>
+
+      <svg viewBox={`0 0 ${w} ${h}`}
+        className={`h-[340px] w-full touch-pan-y ${nivel > 0 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        role="group"
+        aria-label="Gráfico de velas con las operaciones de la estrategia"
+        onPointerDown={e => {
+          if (nivel === 0) return
+          arrastre.current = { x: e.clientX, desde: desdeClamp, activo: false }
+        }}
+        onPointerMove={e => {
+          const a = arrastre.current
+          if (!a) return
+          const dx = e.clientX - a.x
+          if (!a.activo && Math.abs(dx) < 5) return
+          if (!a.activo) {
+            a.activo = true
+            ;(e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId)
+          }
+          const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect()
+          const velasPorPixel = anchoVentana / Math.max(rect.width, 1)
+          setDesde(Math.max(0, Math.min(maxDesde, Math.round(a.desde - dx * velasPorPixel))))
+        }}
+        onPointerUp={() => { arrastre.current = null }}
+        onPointerCancel={() => { arrastre.current = null }}>
         {[0, 1, 2, 3, 4].map(g => (
           <line key={g} x1={pad} x2={w - pad}
             y1={pad + (g * (h - pad * 2)) / 4} y2={pad + (g * (h - pad * 2)) / 4}
@@ -167,9 +232,9 @@ export function StrategyTradesChart({ series }: { series: ChartSeries }) {
                   <polygon
                     points={`${x(p.idx)},${y(series.candles[p.idx].h) - 26} ${x(p.idx) + 8},${y(series.candles[p.idx].h) - 15} ${x(p.idx)},${y(series.candles[p.idx].h) - 4} ${x(p.idx) - 8},${y(series.candles[p.idx].h) - 15}`}
                     fill="var(--color-warning)" />
-                  {(seleccionada || trades.length <= 12) && (
+                  {(seleccionada || trades.length <= 12 || nivel >= 2) && (
                     <text x={x(p.idx)} y={y(series.candles[p.idx].h) - 32}
-                      textAnchor="middle" fontSize={13} fontWeight={600}
+                      textAnchor="middle" fontSize={nivel >= 2 ? 16 : 13} fontWeight={600}
                       fill="var(--color-warning)">{p.name}</text>
                   )}
                 </g>
@@ -267,11 +332,14 @@ export function StrategyTradesChart({ series }: { series: ChartSeries }) {
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" disabled={sel <= 0}
-              onClick={() => elegir(sel - 1, zoom)}>Anterior</Button>
+              onClick={() => elegir(sel - 1)}>Anterior</Button>
             <Button variant="secondary" size="sm" disabled={sel >= trades.length - 1}
-              onClick={() => elegir(sel + 1, zoom)}>Siguiente</Button>
-            <Button variant="secondary" size="sm" onClick={() => setZoom(true)}>Acercar</Button>
-            <Button variant="ghost" size="sm" onClick={() => setZoom(false)}>Ver todo</Button>
+              onClick={() => elegir(sel + 1)}>Siguiente</Button>
+            <Button variant="secondary" size="sm"
+              disabled={nivel >= NIVELES_ZOOM.length - 1}
+              onClick={() => cambiarNivel(nivel + 1)}>Acercar</Button>
+            <Button variant="ghost" size="sm" disabled={nivel === 0}
+              onClick={() => cambiarNivel(0)}>Ver todo</Button>
           </div>
         </section>
       ) : (

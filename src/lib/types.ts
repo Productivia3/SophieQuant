@@ -150,6 +150,14 @@ export interface TickBacktestResult {
     takeProfit: number | null
   } | null
   comparacion: ComparacionBarrasTicks
+  /** Velas previas usadas para calentar indicadores, como el historial de MT5. */
+  calentamiento?: {
+    velas: number
+    desdeMs: number
+    hastaMs: number
+    fuente?: string | null
+    aviso: string
+  } | null
 }
 
 export interface StrategyRec {

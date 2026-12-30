@@ -331,3 +331,54 @@ Status: **fixed** (2026-12-21, rama `fix/clon-limpio-bugs-021-022`) — `Verdict
   comandos Tauri, con su agregación muerta de `datastore` eliminada para no
   dejar warnings. Las temporalidades se construyen desde ticks. Los
   datasets ya importados no se tocan.
+
+### BUG-025: guardadas con robustez estricta salían «SIN EVIDENCIA» en el Banco
+
+- Flow / case: Banco, Windows en release, 2026-12-30. Las 12 de GBPUSD H4
+  y las 8 de H1 guardadas con robustez estricta (método versión 4)
+  mostraban «SIN EVIDENCIA» y score.
+- Evidence: la generación guardaba `robust_detail` con `calificado: true`
+  pero nadie escribía las filas de `strategy_verdicts` que lee el Banco;
+  al no encontrarlas, todo quedaba pendiente sin decir por qué.
+- Status: **fix implemented; native retest pending** — al guardar una
+  calificada se escriben sus cinco filas (cuatro puertas de la generación
+  más holdout calculado de verdad, que puede bajar el veredicto); al leer
+  una calificada antigua sin filas se reconstruyen desde el detalle si la
+  huella coincide y quedan guardadas, sin regenerar. Sin calificar, el
+  detalle dice en sencillo por qué no hay veredicto. Sin falsos PASS:
+  método antiguo o huella distinta no reconstruye nada. Regresiones Rust
+  de reconstrucción y de motivo pendiente.
+
+### Paridad MT5 2026-12-30: calentamiento y divergencias del EA
+
+- Contraste con muchas operaciones sin cuadrar: «Volatilidad ATR 12 sobre
+  su media de 52 + Harami alcista», compra, GBPUSD H4, año de ticks
+  2026-01-02 a 2026-12-24. SophieQuant 48 operaciones −313 USD; Strategy
+  Tester ticks reales 100 %, retrasos 500 ms, 65 tratos −529,80 (31 cortas
+  y 34 largas en el informe, posiblemente tratos de cierre incluidos).
+- Causas encontradas en el código: «Probar sobre ticks» empezaba los
+  indicadores de cero el primer día de ticks (ATR 12 + media 52 en H4:
+  unas dos semanas sin operar) mientras MT5 usa el historial previo y
+  operaba el 12 y el 14 de enero; el trailing del EA usaba el ATR vigente
+  en vez del de entrada como el motor; guarda arbitraria `iBars < 450`;
+  la media del ATR del EA sumaba `EMPTY_VALUE` sin historial. Harami y la
+  media del ATR (incluye la vela cerrada actual) coincidían.
+- Status: **fix implemented; native retest pending** — calentamiento con
+  las últimas 1000 velas previas del dataset de barras del mismo símbolo y
+  temporalidad, sin operar en ese tramo y con aviso si no hay; comparación
+  velas/ticks con el mismo calentamiento; trailing fijado al abrir; fuera
+  la guarda de 450; media ATR con control de valores vacíos; checklist y
+  documentación con Retrasos a 0 ms y cómo leer largas/cortas. D9 sigue
+  pendiente de repetir el contraste con la candidata «Volatilidad ATR
+  17/81 + MACD 10/26/8» venta GBPUSD H4.
+
+### Conclusión 2026-12-30: zoom del gráfico con desplazamiento
+
+- Jesús: en el gráfico de la ficha es muy difícil ver los patrones; en
+  lugar de un botón de acercar quiere varios grados de zoom y poder
+  desplazar horizontalmente al hacer zoom.
+- Status: **implemented; native retest pending** — grados Todo/Mitad/
+  Cuarto/Octavo/Detalle con + Acercar y − Alejar, barra de desplazamiento
+  y arrastre horizontal, Anterior/Siguiente centrando la orden, nombre del
+  patrón más grande al acercar. E2E de zoom, desplazamiento por barra y
+  por arrastre, y axe.

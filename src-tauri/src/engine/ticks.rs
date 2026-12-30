@@ -548,6 +548,9 @@ impl TickBarAggregator {
         self.current.take()
     }
 
+    /// Duración de cada vela en ms.
+    pub fn bucket_ms(&self) -> i64 { self.bucket_ms }
+
     /// Fin (exclusivo) del cubo de la vela en curso, en ms de hora servidor.
     /// El motor tick lo usa para cerrar la vela por tiempo aunque el tick
     /// que cruza el límite solo traiga ask, como hace MT5 con su nueva vela.
